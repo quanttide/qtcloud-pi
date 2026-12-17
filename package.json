@@ -1,0 +1,23 @@
+{
+  "name": "qtcloud-pi-provider",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "qtcloud-pi 薄适配服务：在阿里云 Agent Sandbox 中部署和调用 Pi",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "e2b": "^2.50.0",
+    "hono": "^5.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

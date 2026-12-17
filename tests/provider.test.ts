@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { AgentManager } from "../src/provider/agent-manager.js";
+import { createApp } from "../src/provider/app.js";
+import type { AppConfig } from "../src/provider/config.js";
+import type { SandboxFactory, SandboxHandle, CommandResult } from "../src/provider/sandbox.js";
+
+const config: AppConfig = {
+  port: 3000,
+  e2bApiKey: "test-key",
+  e2bApiUrl: "https://api.example.com",
+  e2bDomain: "example.com",
+  template: "base",
+  sandboxTimeoutMs: 60000,
+  piPort: 8000,
+  piModel: "deepseek/deepseek-flash",
+  deepseekApiKey: "test-deepseek",
+  nodeVersion: "22.23.1",
+  nodeMirror: "https://npmmirror.com/mirrors/node",
+  piRemoteVersion: "0.5.0",
+  piCodingAgentVersion: "1.10.0",
+  healthTimeoutMs: 5000,
+};
+
+class FakeSandbox implements SandboxHandle {
+  readonly id = "sandbox-1";
+  killed = false;
+  commands: string[] = [];
+  backgroundCommands: Array<{ command: string; envs?: Record<string, string> }> = [];
+  files = new Map<string, string>();
+
+  async run(command: string): Promise<CommandResult> {
+    this.commands.push(command);
+    if (command.includes("curl")) {
+      return { stdout: '{"status":"ok"}', stderr: "", exitCode: 0 };
+    }
+    return { stdout: "", stderr: "", exitCode: 0 };
+  }
+
+  async runBackground(command: string, options?: { envs?: Record<string, string> }): Promise<void> {
+    this.backgroundCommands.push({ command, envs: options?.envs });
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    this.files.set(path, content);
+  }
+
+  async readFile(path: string): Promise<string> {
+    const existing = this.files.get(path);
+    if (existing !== undefined) return existing;
+    if (path === "/tmp/qtcloud-pi-node-bin") return "/tmp/node/bin/node\n";
+    return "";
+  }
+
+  getHost(port: number): string {
+    return `${port}-${this.id}.example.com`;
+  }
+
+  async kill(): Promise<void> {
+    this.killed = true;
+  }
+}
+
+interface FetchCall {
+  url: string;
+  init?: RequestInit;
+}
+
+function createFakeFetch(calls: FetchCall[]): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    if (url.endsWith("/v1/sessions")) {
+      return new Response(JSON.stringify({ sessionId: "sandbox-1" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/chat")) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('event: token\ndata: {"text":"已"}\n\n'));
+          controller.enqueue(encoder.encode('event: token\ndata: {"text":"记住"}\n\n'));
+          controller.enqueue(encoder.encode('event: done\ndata: {"sessionId":"sandbox-1"}\n\n'));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+}
+
+test("create bootstraps sandbox, starts pi server and creates session", async () => {
+  const sandbox = new FakeSandbox();
+  const calls: FetchCall[] = [];
+  let receivedTemplate = "";
+  const sandboxFactory: SandboxFactory = async (options) => {
+    receivedTemplate = options.template;
+    return sandbox;
+  };
+  const manager = new AgentManager(config, {
+    sandboxFactory,
+    fetchImpl: createFakeFetch(calls),
+    sleep: async () => undefined,
+  });
+
+  const result = await manager.create();
+
+  assert.deepEqual(result, { id: "sandbox-1" });
+  assert.equal(receivedTemplate, "base");
+  assert.equal(sandbox.killed, false);
+  assert.equal(sandbox.backgroundCommands.length, 1);
+  assert.match(sandbox.backgroundCommands[0].command, /pi-remote\/dist\/cli\.js start/);
+  assert.equal(
+    sandbox.backgroundCommands[0].envs?.PI_SERVER_PI_COMMAND,
+    "/tmp/qtcloud-pi-pi",
+  );
+  assert.equal(sandbox.backgroundCommands[0].envs?.DEEPSEEK_API_KEY, "test-deepseek");
+  const serverConfig = sandbox.files.get("/tmp/qtcloud-pi-pi-server.json");
+  assert.ok(serverConfig);
+  assert.deepEqual(JSON.parse(serverConfig), {
+    piArgs: ["--mode", "rpc", "--no-session", "--model", "deepseek/deepseek-flash"],
+  });
+  const sessionCall = calls.find((call) => call.url.endsWith("/v1/sessions"));
+  assert.ok(sessionCall);
+  assert.equal(sessionCall.url, "https://8000-sandbox-1.example.com/v1/sessions");
+  assert.equal(sessionCall.init?.body, JSON.stringify({ sessionId: "sandbox-1" }));
+});
+
+test("create kills sandbox when setup fails", async () => {
+  const sandbox = new FakeSandbox();
+  sandbox.run = async (command: string) => {
+    sandbox.commands.push(command);
+    if (command.includes("qtcloud-pi-setup")) {
+      return { stdout: "", stderr: "setup failed", exitCode: 1 };
+    }
+    return { stdout: "", stderr: "", exitCode: 0 };
+  };
+  const manager = new AgentManager(config, {
+    sandboxFactory: async () => sandbox,
+    fetchImpl: createFakeFetch([]),
+    sleep: async () => undefined,
+  });
+
+  await assert.rejects(() => manager.create(), /Pi runtime setup failed/);
+  assert.equal(sandbox.killed, true);
+  assert.equal(manager.has("sandbox-1"), false);
+});
+
+test("routes expose create, stream messages and delete", async () => {
+  const sandbox = new FakeSandbox();
+  const calls: FetchCall[] = [];
+  const manager = new AgentManager(config, {
+    sandboxFactory: async () => sandbox,
+    fetchImpl: createFakeFetch(calls),
+    sleep: async () => undefined,
+  });
+  const app = createApp(manager);
+
+  const createResponse = await app.request("/agents", { method: "POST" });
+  assert.equal(createResponse.status, 201);
+  assert.deepEqual(await createResponse.json(), { id: "sandbox-1" });
+
+  const messageResponse = await app.request("/agents/sandbox-1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "请记住 42" }),
+  });
+  assert.equal(messageResponse.status, 200);
+  assert.equal(messageResponse.headers.get("content-type"), "text/event-stream");
+  const sse = await messageResponse.text();
+  assert.match(sse, /event: token/);
+  assert.match(sse, /event: done/);
+  const chatCall = calls.find((call) => call.url.endsWith("/v1/chat"));
+  assert.ok(chatCall);
+  assert.equal(chatCall.url, "https://8000-sandbox-1.example.com/v1/chat");
+  assert.deepEqual(JSON.parse(String(chatCall.init?.body)), {
+    sessionId: "sandbox-1",
+    message: "请记住 42",
+  });
+
+  const missingMessageResponse = await app.request("/agents/sandbox-1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(missingMessageResponse.status, 400);
+
+  const unknownAgentResponse = await app.request("/agents/missing/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "hi" }),
+  });
+  assert.equal(unknownAgentResponse.status, 404);
+
+  const deleteResponse = await app.request("/agents/sandbox-1", { method: "DELETE" });
+  assert.equal(deleteResponse.status, 204);
+  assert.equal(sandbox.killed, true);
+
+  const afterDeleteResponse = await app.request("/agents/sandbox-1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "hi" }),
+  });
+  assert.equal(afterDeleteResponse.status, 404);
+});
