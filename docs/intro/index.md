@@ -1,9 +1,9 @@
 # 量潮云Pi适配器
 
-`qtcloud-pi` 是量潮云面向 Pi Agent 的阿里云部署适配器。
+`qtcloud-pi` 是量潮云的 Pi Agent 云端托管服务。
 
-它负责将 Pi Agent 部署到阿里云运行环境，管理 Agent Deployment 与 Runtime 生命周期，并向上层应用提供统一的 Agent 调用接口。
+它将 Pi Agent Runtime 及其运行环境封装在独立的服务边界内，负责 Agent 的部署、运行、调用和生命周期管理，并适配阿里云基础设施。
 
-上层应用通过 `qtcloud-pi` 创建、部署和调用 Agent，无须直接处理 Pi Runtime、Node.js、Pi RPC 或阿里云底层部署细节。
+`qtcloud-pi` 向上层提供稳定、统一的 Agent API。上层应用只需要调用该 API，不需要感知 Pi Runtime、运行时协议、依赖环境及底层云基础设施。
 
-`qtcloud-pi` 不负责 Agent 业务定义、用户身份、租户权限和上层业务编排。
+Pi Runtime、阿里云部署方式和内部适配协议均属于 `qtcloud-pi` 的实现细节，不构成上层系统的依赖。
