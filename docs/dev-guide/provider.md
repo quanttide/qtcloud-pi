@@ -262,3 +262,90 @@ Agent Sandbox
 **我更倾向于：**`qtcloud-pi`**&#x20;不自己实现 Pi Server，而是负责安装、启动和托管一个现成的 Pi Server。**
 
 这样最符合你提出的最小工作量原则。
+
+## 内网访问方案
+
+需要区分两种情况：
+
+1. 内网服务主动调用 Agent Sandbox，例如 Go 服务通过阿里云 SDK 创建 Sandbox、执行命令，通常比较容易实现；
+2. 内网 Go 服务直接访问 Sandbox 内的 Pi HTTP Server，例如通过 `http://qtcloud-pi/...` 调用 Agent，这才是真正需要确认的网络问题。
+
+设计目标采用第二种：让 `qtcloud-pi` 成为内网可访问的 Agent 服务，而不是让 Go 服务直接感知 Sandbox 的地址。
+
+### PrivateLink 私网访问
+
+阿里云 Agent Sandbox 已支持通过 PrivateLink 实现私网访问，不仅能私网调用 Sandbox API，也能通过私网访问 Sandbox 内运行的 HTTP / WebSocket 服务，请求不经过公网。
+
+目标架构：
+
+```
+量潮云 VPC
+  Go 服务 / 其他内网应用
+    → PrivateLink Interface Endpoint
+      → 阿里云 Agent Sandbox
+        → Pi HTTP Server（pi-remote 或 pi-http-proxy）
+          → Pi RPC（Agent Runtime）
+```
+
+Go 服务可以直接访问 Sandbox 内 Pi Server 的私网地址。
+
+### 阿里云提供的私网入口
+
+两类私网入口：
+
+- Sandbox API 私网域名：创建、查询、连接 Sandbox，例如北京地域 `https://api.cn-beijing-vpc.sandbox.aliyuncs.com`；
+- Sandbox 服务端口私网域名：访问 Pi HTTP Server，例如 `https://<port>-<sandbox-id>.cn-beijing-vpc.sandbox.aliyuncs.com`。
+
+实际应用服务域名建议通过 SDK 的 `sandbox.getHost(port)` 获取，不要自己拼接。
+
+### 需要配置什么
+
+1. 在 Go 服务所在的 VPC 创建 PrivateLink Interface Endpoint；
+2. 配置 Endpoint 安全组，允许 Go 服务访问；
+3. `qtcloud-pi` 使用私网 API 域名创建和管理 Sandbox；
+4. Pi HTTP Server 启动后，通过 `getHost(port)` 获取私网访问地址。
+
+安全配置：
+
+- 设置 `allowPublicTraffic=false`，关闭 Sandbox 应用服务的公网访问；
+- 设置 `secure=true`，保护 Sandbox 控制接口；
+- 访问应用服务时携带 `trafficAccessToken`。
+
+关闭公网访问后，业务端口即使通过 PrivateLink 访问，也需要携带对应流量令牌。
+
+### 对 qtcloud-pi 的影响
+
+各组件职责：
+
+- Go 服务：内网调用 Agent；
+- qtcloud-pi：创建 Sandbox、启动 Pi Server、转发调用；
+- Agent Sandbox：提供托管运行环境；
+- Pi Server：提供 HTTP Agent API；
+- PrivateLink：提供内网访问链路。
+
+甚至可以进一步简化：如果 Go 服务与 Sandbox 所在 VPC 已经连通，Go 可以直接调用 Pi Server 的私网地址，`qtcloud-pi` 只负责部署和获取地址，不一定要代理每一条消息。
+
+### 入站与出站的区别
+
+PrivateLink 的入站访问和 Sandbox 的 VPC 出站访问是两种不同能力：
+
+- PrivateLink：让 Go 服务访问 Sandbox 内的 Pi；
+- VPC 出站配置：让 Sandbox 内的 Pi 访问量潮云 VPC 内的数据库、Redis、业务 API 等资源。
+
+如果 Pi 需要反过来调用内部服务，还需要单独配置 Sandbox 的 VPC 网络访问。
+
+### 结论
+
+推荐继续采用 Agent Sandbox。技术路径：`qtcloud-pi` + 社区 Pi Server + Alibaba Agent Sandbox + PrivateLink。同时满足三个目标：
+
+- 不需要自己开发 Pi Server；
+- 不需要自己维护 Agent 执行环境；
+- 不需要把 Agent API 暴露到公网。
+
+下一步只做一个小型 PoC：在同一个 VPC 中，让 Go 服务通过 PrivateLink 调用 Sandbox 内的 Pi HTTP Server，验证完整的请求和 SSE 流式响应。
+
+官方资料：
+
+- [通过 PrivateLink 实现沙箱私网访问](https://help.aliyun.com/zh/agent-sandbox/access-the-sandbox-instance-through-the-private-network)
+- [沙箱实例网络访问控制能力概览](https://help.aliyun.com/zh/agent-sandbox/network/)
+- [VPC 网络配置](https://www.alibabacloud.com/help/en/agent-sandbox/vpc-network-configuration-1/)
