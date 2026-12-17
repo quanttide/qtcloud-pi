@@ -65,7 +65,7 @@ DELETE /agents/{id}
 部署命令：
 
 ```bash
-npm ci && npm run build
+(cd src/provider && npm ci && npm run build)
 E2B_API_KEY=<api-key> DEEPSEEK_API_KEY=<model-key> \
   VPC_ID=<vpc-id> VSWITCH_ID=<vswitch-id> SECURITY_GROUP_ID=<sg-id> \
   SERVICE_E2B_API_URL=https://api.cn-hangzhou-vpc.sandbox.aliyuncs.com \

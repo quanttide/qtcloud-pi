@@ -1,8 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "compilerOptions": {
-    "rootDir": "src/provider",
-    "outDir": "dist"
-  },
-  "include": ["src/provider/**/*.ts"]
-}

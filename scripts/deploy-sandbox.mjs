@@ -28,15 +28,16 @@ const vpc =
       }
     : null;
 
-if (!fs.existsSync("dist/index.js")) {
-  throw new Error("dist/index.js not found, run `npm run build` first");
+const providerDir = path.join("src", "provider");
+if (!fs.existsSync(path.join(providerDir, "dist", "index.js"))) {
+  throw new Error("src/provider/dist/index.js not found, run `npm run build` first");
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qtcloud-pi-package-"));
 for (const file of ["package.json", "package-lock.json"]) {
-  fs.copyFileSync(file, path.join(tmpDir, file));
+  fs.copyFileSync(path.join(providerDir, file), path.join(tmpDir, file));
 }
-fs.cpSync("dist", path.join(tmpDir, "dist"), { recursive: true });
+fs.cpSync(path.join(providerDir, "dist"), path.join(tmpDir, "dist"), { recursive: true });
 execFileSync("npm", ["ci", "--omit=dev"], { cwd: tmpDir, stdio: "ignore" });
 
 const zipPath = path.join(os.tmpdir(), "qtcloud-pi-provider.zip");
