@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## [0.1.0] - 2026-12-17
+
+### Added
+- 实现 provider 薄适配服务，作为与底层平台对接的轻量适配层
+- 补充健康检查机制及 AgentRun、AgentRuntime 部署命令
+- 编写 provider API 文档、开发指南、ROADMAP，并补充开发者文档、项目简介与 provider AGENTS 说明
+- 编制 PrivateLink 内网访问方案，并细化 M2 阶段的私网调用 PoC 设计
+- 初始化量潮 Pi 云项目基础结构
+
+### Changed
+- 部署目标调整为 Agent Sandbox 极速版
+- 根据 M1/M2 验证结论重写 provider 开发指南，并收敛 M2 范围至 PrivateLink 私网调用 PoC
+
 ## [Unreleased]
 
 - 初始化应用仓库：README、CHANGELOG、LICENSE（Apache-2.0）
