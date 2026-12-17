@@ -9,14 +9,14 @@
 ```text
 Go 服务
   → HTTP
-    → qtcloud-pi（TypeScript 薄适配服务）
+    → AgentRun AgentRuntime（qtcloud-pi 薄适配服务）
       → PrivateLink Interface Endpoint
         → 阿里云 Agent Sandbox
           → Pi HTTP Server（pi-remote）
             → Pi RPC 进程
 ```
 
-`qtcloud-pi` 负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
+`qtcloud-pi` 作为 Node.js 服务部署在阿里云 AgentRun 的 AgentRuntime 上，负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
 
 一个 Sandbox 运行一个 Pi Server，多个消息复用同一个 Pi 进程，以保留会话连续性并避免频繁创建运行环境。
 
@@ -34,11 +34,14 @@ POST /agents/{id}/messages
 DELETE /agents/{id}
 ```
 
+另提供 `GET /health` 作为健康检查接口。
+
 如果 Go 服务与 Sandbox 所在 VPC 已经连通，Go 可以直接调用 Pi Server 的私网地址，`qtcloud-pi` 只负责部署和获取地址，不一定要代理每一条消息。
 
 ## 技术选型
 
 - `qtcloud-pi`：TypeScript，HTTP 框架使用 Hono；
+- 部署平台：阿里云 AgentRun AgentRuntime（Node.js 22 代码包或容器）；
 - 云端运行环境：阿里云 Agent Sandbox；
 - 数据面 SDK：E2B SDK（`e2b@2.50.0`），通过 API Key 创建和管理沙箱；
 - Pi Server：`pi-remote@0.5.0`；
@@ -46,6 +49,49 @@ DELETE /agents/{id}
 - 上层调用：Go HTTP Client。
 
 优先采用 Pi RPC 而非深度集成 SDK，JSONL 协议简单，适配成本低，也能让 Pi 进程独立运行。
+
+## 部署
+
+`qtcloud-pi` 部署到阿里云 AgentRun 的 AgentRuntime，不单独选型 ECS、容器服务或函数计算。
+
+部署前置条件：
+
+- 完成 AgentRun 服务关联角色授权（`AliyunServiceRoleForAgentRun` 等）；
+- 准备存放代码包的 OSS 桶；
+- 在服务所在 VPC 创建 Agent Sandbox 的 PrivateLink 终端节点，交换机位于支持可用区；
+- 服务提供 `GET /health` 作为 AgentRuntime 健康检查路径。
+
+AgentRuntime 中配置环境变量，至少包括 `E2B_API_KEY`、`DEEPSEEK_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN`、`AGENT_TEMPLATE`、`PI_MODEL`。私网部署时 `E2B_API_URL` 与 `E2B_DOMAIN` 使用 VPC 私网域名。
+
+代码包模式使用 `nodejs22` 运行时，入口命令为 `node dist/index.js`，监听 3000 端口。AgentRuntime 端点关闭公网访问，通过 PrivateLink 供内网 Go 服务调用。
+
+Agent 映射保存在服务进程内存，AgentRuntime 缩容到 0 或多实例会导致映射丢失。M3 阶段部署时最小实例数设为 1，后续再实现状态持久化。
+
+核心部署命令：
+
+```bash
+npm ci && npm run build
+# 将 dist、package.json、package-lock.json 与生产依赖打包为 qtcloud-pi-provider.zip
+ossutil cp -f qtcloud-pi-provider.zip oss://<bucket>/qtcloud-pi-provider.zip
+aliyun agentrun create-agent-runtime \
+  --region cn-hangzhou \
+  --workspace-id <workspace-id> \
+  --agent-runtime-name qtcloud-pi-provider \
+  --artifact-type Code \
+  --cpu 1 --memory 2048 --port 3000 \
+  --network-configuration '{"networkMode":"VPC","vpcId":"...","vswitchIds":["..."],"securityGroupId":"..."}' \
+  --code-configuration '{"language":"nodejs22","command":["node","dist/index.js"],"ossBucketName":"...","ossObjectName":"qtcloud-pi-provider.zip"}' \
+  --environment-variables '{"E2B_API_KEY":"...","DEEPSEEK_API_KEY":"...","E2B_API_URL":"https://api.cn-hangzhou-vpc.sandbox.aliyuncs.com","E2B_DOMAIN":"cn-hangzhou-vpc.sandbox.aliyuncs.com"}' \
+  --health-check-configuration '{"httpGetUrl":"/health","initialDelaySeconds":10,"periodSeconds":10,"timeoutSeconds":3,"failureThreshold":3,"successThreshold":1}'
+aliyun agentrun create-agent-runtime-endpoint \
+  --region cn-hangzhou \
+  --agent-runtime-id <runtime-id> \
+  --agent-runtime-endpoint-name qtcloud-pi-provider-endpoint \
+  --disable-public-network-access true \
+  --scaling-config '{"minInstances":1}'
+```
+
+完整脚本见 [scripts/deploy-agentrun.sh](../../scripts/deploy-agentrun.sh)。
 
 ## 网络与私网访问
 
@@ -136,7 +182,7 @@ PrivateLink 的入站访问与 Sandbox 的 VPC 出站访问是两种不同能力
 
 ## 后续步骤
 
-M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/ROADMAP.md) 进入 M3：实现 `qtcloud-pi` 薄适配服务，覆盖部署、调用与清理三个动作，并处理中断经 WebSocket、显式 `sessionId`、会话状态内存保存等约束。
+M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/ROADMAP.md) 进入 M3：实现 `qtcloud-pi` 薄适配服务，部署到 AgentRun AgentRuntime，覆盖部署、调用与清理三个动作，并处理中断经 WebSocket、显式 `sessionId`、会话状态内存保存等约束。
 
 ## 官方资料
 

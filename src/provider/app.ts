@@ -8,6 +8,8 @@ function errorMessage(error: unknown): string {
 export function createApp(manager: AgentManager): Hono {
   const app = new Hono();
 
+  app.get("/health", (c) => c.json({ status: "ok" }));
+
   app.post("/agents", async (c) => {
     try {
       const agent = await manager.create();

@@ -162,6 +162,10 @@ test("routes expose create, stream messages and delete", async () => {
   });
   const app = createApp(manager);
 
+  const healthResponse = await app.request("/health");
+  assert.equal(healthResponse.status, 200);
+  assert.deepEqual(await healthResponse.json(), { status: "ok" });
+
   const createResponse = await app.request("/agents", { method: "POST" });
   assert.equal(createResponse.status, 201);
   assert.deepEqual(await createResponse.json(), { id: "sandbox-1" });
