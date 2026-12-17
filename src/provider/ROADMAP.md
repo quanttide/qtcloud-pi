@@ -29,9 +29,9 @@ POST /agents/{id}/messages
 DELETE /agents/{id}
 ```
 
-另提供 `GET /health` 供 AgentRuntime 健康检查。
+另提供 `GET /health` 作为健康检查接口。
 
-技术选型：TypeScript 与 Hono 构建服务，部署到阿里云 AgentRun 的 AgentRuntime；沙箱由 E2B SDK 管理，内部经 Pi RPC 与 Pi 进程通信，上层以 Go HTTP Client 调用。
+技术选型：TypeScript 与 Hono 构建服务，部署在 Agent Sandbox 极速版；沙箱由 E2B SDK 管理，内部经 Pi RPC 与 Pi 进程通信，上层以 Go HTTP Client 调用。
 
 ### M4 按需扩展
 

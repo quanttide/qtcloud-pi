@@ -1,0 +1,114 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Sandbox } from "e2b";
+
+const apiKey = process.env.E2B_API_KEY;
+const deepseekApiKey = process.env.DEEPSEEK_API_KEY;
+if (!apiKey) throw new Error("E2B_API_KEY is required");
+if (!deepseekApiKey) throw new Error("DEEPSEEK_API_KEY is required");
+
+const apiUrl = process.env.E2B_API_URL ?? "https://api.cn-hangzhou.sandbox.aliyuncs.com";
+const domain = process.env.E2B_DOMAIN ?? "cn-hangzhou.sandbox.aliyuncs.com";
+const template = process.env.SERVICE_TEMPLATE ?? "base";
+const servicePort = Number(process.env.SERVICE_PORT ?? 3000);
+const timeoutMs = Number(process.env.SERVICE_TIMEOUT_MS ?? 24 * 60 * 60 * 1000);
+const serviceE2bApiUrl = process.env.SERVICE_E2B_API_URL ?? apiUrl;
+const serviceE2bDomain = process.env.SERVICE_E2B_DOMAIN ?? domain;
+const agentTemplate = process.env.AGENT_TEMPLATE ?? "base";
+const piModel = process.env.PI_MODEL ?? "deepseek/deepseek-flash";
+
+const vpc =
+  process.env.VPC_ID && process.env.VSWITCH_ID && process.env.SECURITY_GROUP_ID
+    ? {
+        vpcId: process.env.VPC_ID,
+        securityGroupId: process.env.SECURITY_GROUP_ID,
+        vSwitchIds: [process.env.VSWITCH_ID],
+      }
+    : null;
+
+if (!fs.existsSync("dist/index.js")) {
+  throw new Error("dist/index.js not found, run `npm run build` first");
+}
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qtcloud-pi-package-"));
+for (const file of ["package.json", "package-lock.json"]) {
+  fs.copyFileSync(file, path.join(tmpDir, file));
+}
+fs.cpSync("dist", path.join(tmpDir, "dist"), { recursive: true });
+execFileSync("npm", ["ci", "--omit=dev"], { cwd: tmpDir, stdio: "ignore" });
+
+const zipPath = path.join(os.tmpdir(), "qtcloud-pi-provider.zip");
+fs.rmSync(zipPath, { force: true });
+execFileSync("zip", ["-qr", zipPath, "."], { cwd: tmpDir });
+const zipBuffer = fs.readFileSync(zipPath);
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+const sandbox = await Sandbox.create(template, {
+  apiKey,
+  apiUrl,
+  domain,
+  timeoutMs,
+  ...(vpc ? { metadata: { "fc.sandbox.network.vpc": JSON.stringify(vpc) } } : {}),
+});
+
+try {
+  console.log("serviceSandboxId=" + sandbox.sandboxId);
+  await sandbox.files.write(
+    "/tmp/qtcloud-pi-provider.zip",
+    zipBuffer.buffer.slice(zipBuffer.byteOffset, zipBuffer.byteOffset + zipBuffer.byteLength),
+  );
+  await sandbox.commands.run(
+    "mkdir -p /tmp/qtcloud-pi && python3 -c \"import zipfile; zipfile.ZipFile('/tmp/qtcloud-pi-provider.zip').extractall('/tmp/qtcloud-pi')\"",
+  );
+
+  const envs = {
+    PORT: String(servicePort),
+    E2B_API_KEY: apiKey,
+    DEEPSEEK_API_KEY: deepseekApiKey,
+    E2B_API_URL: serviceE2bApiUrl,
+    E2B_DOMAIN: serviceE2bDomain,
+    AGENT_TEMPLATE: agentTemplate,
+    PI_MODEL: piModel,
+  };
+  await sandbox.commands.run(
+    "cd /tmp/qtcloud-pi && node dist/index.js > /tmp/qtcloud-pi-provider.log 2>&1",
+    { background: true, envs },
+  );
+
+  let healthy = false;
+  for (let i = 0; i < 30; i++) {
+    try {
+      const result = await sandbox.commands.run(
+        `curl -fsS --max-time 2 http://127.0.0.1:${servicePort}/health`,
+      );
+      if (result.exitCode === 0) {
+        healthy = true;
+        break;
+      }
+    } catch {
+      // service not ready yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  if (!healthy) {
+    const log = await sandbox.commands.run(
+      "cat /tmp/qtcloud-pi-provider.log 2>/dev/null || true",
+    ).catch(() => ({ stdout: "", stderr: "" }));
+    throw new Error("service did not become healthy: " + (log.stdout || log.stderr || ""));
+  }
+
+  const publicHost = `https://${sandbox.getHost(servicePort)}`;
+  console.log("serviceHost=" + publicHost);
+  if (vpc) {
+    console.log(
+      "servicePrivateHost=" +
+        `https://${servicePort}-${sandbox.sandboxId}.${serviceE2bDomain}`,
+    );
+  }
+  console.log("serviceStatus=healthy");
+} catch (error) {
+  await sandbox.kill().catch(() => undefined);
+  throw error;
+}
