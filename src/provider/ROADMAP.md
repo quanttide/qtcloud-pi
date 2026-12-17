@@ -17,7 +17,7 @@ qtcloud-pi 的路线图。目标是完成一个最小工程闭环：让 Pi 在�
 
 ### M2 云端验证
 
-将同一部署流程放入阿里云 Agent Sandbox，验证 Sandbox 内长期运行 Pi Server 的可行性。该验证成功，方案的核心技术路径即成立。
+将同一部署流程放入阿里云 Agent Sandbox，在同一个 VPC 中让 Go 服务通过 PrivateLink 调用 Sandbox 内的 Pi HTTP Server，验证完整的请求与 SSE 流式响应。该验证成功，方案的核心技术路径即成立。
 
 ### M3 最小可用版本
 
