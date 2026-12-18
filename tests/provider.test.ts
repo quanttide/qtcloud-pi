@@ -255,6 +255,10 @@ test("routes read, write and delete workspace files", async () => {
   assert.equal(listFiles.status, 200);
   assert.deepEqual(await listFiles.json(), { files: ["docs/notes.md"] });
 
+  const listPrefixed = await app.request("/agents/sandbox-1/files/list?prefix=docs/");
+  assert.equal(listPrefixed.status, 200);
+  assert.deepEqual(await listPrefixed.json(), { files: ["docs/notes.md"] });
+
   const traversal = await app.request("/agents/sandbox-1/files", {
     method: "PUT",
     headers: { "content-type": "application/json" },

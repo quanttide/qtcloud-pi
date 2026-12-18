@@ -115,10 +115,11 @@ export class AgentManager {
 
   async listFiles(id: string, prefix = ""): Promise<string[]> {
     const agent = this.require(id);
-    const cleanPrefix = prefix === "" ? "" : normalizeWorkspacePath(prefix).replace(/\/+$/, "");
+    const strippedPrefix = prefix.replace(/\/+$/, "");
+    const cleanPrefix = strippedPrefix === "" ? "" : normalizeWorkspacePath(strippedPrefix);
     const target = cleanPrefix === "" ? "." : cleanPrefix;
     const result = await agent.sandbox.run(
-      `if [ -d ${shellQuote(WORKSPACE_ROOT)} ]; then cd ${shellQuote(WORKSPACE_ROOT)} && find ${shellQuote(target)} -type f -print; fi`,
+      `if [ -d ${shellQuote(WORKSPACE_ROOT)} ]; then cd ${shellQuote(WORKSPACE_ROOT)} && if [ -e ${shellQuote(target)} ]; then find ${shellQuote(target)} -type f -print; fi; fi`,
     );
     if (result.exitCode !== 0) {
       throw new Error(`Failed to list workspace files: ${result.stderr || result.stdout}`);
