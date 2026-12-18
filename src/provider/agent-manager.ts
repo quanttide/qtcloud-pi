@@ -1,6 +1,14 @@
+import { posix } from "node:path";
 import type { AppConfig } from "./config.js";
 import { PiServer } from "./pi-server.js";
-import { createE2bSandbox, type SandboxFactory, type SandboxHandle } from "./sandbox.js";
+import {
+  createE2bSandbox,
+  normalizeWorkspacePath,
+  shellQuote,
+  WORKSPACE_ROOT,
+  type SandboxFactory,
+  type SandboxHandle,
+} from "./sandbox.js";
 
 export interface AgentRecord {
   id: string;
@@ -85,4 +93,37 @@ export class AgentManager {
     await agent.sandbox.kill();
     this.agents.delete(id);
   }
+  async writeFile(id: string, filePath: string, content: string): Promise<void> {
+    const agent = this.require(id);
+    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
+    const mkdir = await agent.sandbox.run(`mkdir -p ${shellQuote(posix.dirname(abs))}`);
+    if (mkdir.exitCode !== 0) {
+      throw new Error(`Failed to prepare workspace directory: ${mkdir.stderr || mkdir.stdout}`);
+    }
+    await agent.sandbox.writeFile(abs, content);
+  }
+
+  async readFile(id: string, filePath: string): Promise<string> {
+    const agent = this.require(id);
+    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
+    return agent.sandbox.readFile(abs);
+  }
+
+  async deleteFile(id: string, filePath: string): Promise<void> {
+    const agent = this.require(id);
+    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
+    const result = await agent.sandbox.run(`rm -f ${shellQuote(abs)}`);
+    if (result.exitCode !== 0) {
+      throw new Error(`Failed to delete workspace file: ${result.stderr || result.stdout}`);
+    }
+  }
+
+  private require(id: string): AgentRecord {
+    const agent = this.agents.get(id);
+    if (!agent) {
+      throw new AgentNotFoundError(id);
+    }
+    return agent;
+  }
+
 }

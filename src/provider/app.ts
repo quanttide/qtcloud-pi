@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { AgentManager, AgentNotFoundError } from "./agent-manager.js";
+import { InvalidPathError } from "./sandbox.js";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -54,6 +55,78 @@ export function createApp(manager: AgentManager): Hono {
     } catch (error) {
       if (error instanceof AgentNotFoundError) {
         return c.json({ error: error.message }, 404);
+      }
+      return c.json({ error: errorMessage(error) }, 500);
+    }
+  });
+
+
+  app.put("/agents/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!manager.has(id)) {
+      return c.json({ error: `Agent not found: ${id}` }, 404);
+    }
+    const body = (await c.req.json().catch(() => null)) as
+      | { path?: unknown; content?: unknown }
+      | null;
+    if (body === null || typeof body.path !== "string" || typeof body.content !== "string") {
+      return c.json({ error: "path and content are required" }, 400);
+    }
+    try {
+      await manager.writeFile(id, body.path, body.content);
+      return c.body(null, 204);
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) {
+        return c.json({ error: error.message }, 404);
+      }
+      if (error instanceof InvalidPathError) {
+        return c.json({ error: error.message }, 400);
+      }
+      return c.json({ error: errorMessage(error) }, 500);
+    }
+  });
+
+  app.get("/agents/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!manager.has(id)) {
+      return c.json({ error: `Agent not found: ${id}` }, 404);
+    }
+    const filePath = c.req.query("path");
+    if (!filePath) {
+      return c.json({ error: "path is required" }, 400);
+    }
+    try {
+      const content = await manager.readFile(id, filePath);
+      return c.json({ path: filePath, content });
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) {
+        return c.json({ error: error.message }, 404);
+      }
+      if (error instanceof InvalidPathError) {
+        return c.json({ error: error.message }, 400);
+      }
+      return c.json({ error: errorMessage(error) }, 404);
+    }
+  });
+
+  app.delete("/agents/:id/files", async (c) => {
+    const id = c.req.param("id");
+    if (!manager.has(id)) {
+      return c.json({ error: `Agent not found: ${id}` }, 404);
+    }
+    const filePath = c.req.query("path");
+    if (!filePath) {
+      return c.json({ error: "path is required" }, 400);
+    }
+    try {
+      await manager.deleteFile(id, filePath);
+      return c.body(null, 204);
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) {
+        return c.json({ error: error.message }, 404);
+      }
+      if (error instanceof InvalidPathError) {
+        return c.json({ error: error.message }, 400);
       }
       return c.json({ error: errorMessage(error) }, 500);
     }

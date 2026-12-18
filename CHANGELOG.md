@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## [Unreleased]
+
+- 新增 Agent 工作区文件接口：`PUT/GET/DELETE /agents/{id}/files`，用于向 Pi 沙箱读写和删除文本文件
+- 新增 CI 与部署流水线（`.github/workflows/ci.yml`、`deploy.yml`）以及 Agent Sandbox PrivateLink Terraform（`manifests/terraform/`）
+- 部署脚本补充私网地址输出与可选公网流量开关
+
 ## [0.1.0] - 2026-12-17
 
 ### Added
@@ -12,8 +18,6 @@
 ### Changed
 - 部署目标调整为 Agent Sandbox 极速版
 - 根据 M1/M2 验证结论重写 provider 开发指南，并收敛 M2 范围至 PrivateLink 私网调用 PoC
-
-## [Unreleased]
 
 - 初始化应用仓库：README、CHANGELOG、LICENSE（Apache-2.0）
 - 实现 qtcloud-pi provider 薄适配服务：创建/消息/删除三个 HTTP 接口，通过 Agent Sandbox 托管 pi-remote

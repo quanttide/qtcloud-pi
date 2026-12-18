@@ -87,3 +87,35 @@ export const createE2bSandbox: SandboxFactory = async (options) => {
     },
   };
 };
+
+export const WORKSPACE_ROOT = "/workspace";
+
+export class InvalidPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPathError";
+  }
+}
+
+// normalizeWorkspacePath 只接受工作区内的相对路径，拒绝绝对路径、反斜杠与 .. 段。
+export function normalizeWorkspacePath(input: unknown): string {
+  if (typeof input !== "string") {
+    throw new InvalidPathError("path is required");
+  }
+  const raw = input.trim();
+  if (!raw || raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
+    throw new InvalidPathError("path must be a relative workspace path");
+  }
+  if (raw.length > 1024) {
+    throw new InvalidPathError("path is too long");
+  }
+  const parts = raw.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) {
+    throw new InvalidPathError("path contains invalid segment");
+  }
+  return raw;
+}
+
+export function shellQuote(value: string): string {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}

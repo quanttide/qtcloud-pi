@@ -1,6 +1,6 @@
 # qtcloud-pi 适配服务 API
 
-本文档描述 `qtcloud-pi` 适配服务对外提供的 HTTP 接口。服务负责创建 Agent、转发消息与流式事件，以及释放 Agent 资源。
+本文档描述 `qtcloud-pi` 适配服务对外提供的 HTTP 接口。服务负责创建 Agent、转发消息与流式事件、读写工作区文件以及释放 Agent 资源。
 
 接口路径均为相对路径，调用方使用内部提供的访问地址拼接，本文档不列出服务地址。
 
@@ -76,6 +76,47 @@
 - 缺少 `message` 或 `message` 为空字符串时返回 `400`；
 - Agent 不存在时返回 `404`；
 - 上游服务异常时返回 `502`。
+
+
+## 工作区文件
+
+每个 Agent 的沙箱内有一个工作区 `/workspace`。文件接口中的 `path` 必须是工作区内的相对路径，不允许以 `/` 开头，也不允许出现 `.`、`..`、空段或反斜杠。文件内容按 UTF-8 文本读写。
+
+### 写入文件
+
+`PUT /agents/{id}/files`
+
+请求体：
+
+```json
+{
+  "path": "docs/notes.md",
+  "content": "# 标题\n正文"
+}
+```
+
+成功返回 `204`，无响应体。`path` 或 `content` 缺失返回 `400`，Agent 不存在返回 `404`。
+
+### 读取文件
+
+`GET /agents/{id}/files?path=docs/notes.md`
+
+成功返回 `200`：
+
+```json
+{
+  "path": "docs/notes.md",
+  "content": "# 标题\n正文"
+}
+```
+
+缺少 `path` 或路径非法返回 `400`，Agent 或文件不存在返回 `404`。
+
+### 删除文件
+
+`DELETE /agents/{id}/files?path=docs/notes.md`
+
+成功返回 `204`；文件不存在也返回 `204`。缺少 `path` 或路径非法返回 `400`，Agent 不存在返回 `404`。
 
 ## 删除 Agent
 

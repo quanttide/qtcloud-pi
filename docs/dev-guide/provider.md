@@ -175,3 +175,19 @@ M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/R
 - [通过 PrivateLink 实现沙箱私网访问](https://help.aliyun.com/zh/agent-sandbox/access-the-sandbox-instance-through-the-private-network)
 - [沙箱实例网络访问控制能力概览](https://help.aliyun.com/zh/agent-sandbox/network/)
 - [VPC 网络配置](https://www.alibabacloud.com/help/en/agent-sandbox/vpc-network-configuration-1/)
+
+## CI 与 Terraform
+
+仓库包含两条 GitHub Actions 流水线和一组 Terraform：
+
+- `.github/workflows/ci.yml`：推送与 PR 时运行 `npm ci`、类型检查、测试与构建；
+- `.github/workflows/deploy.yml`：推送 `provider/**` tag 或手动触发时，构建并通过 `scripts/deploy-sandbox.mjs` 在 Agent Sandbox 极速版创建新的服务沙箱；
+- `manifests/terraform/`：管理 Agent Sandbox 的 PrivateLink 终端节点，挂在 `quanttide-platform` 的系统级 VPC 下，供 `qtcloud-provider` 经内网调用。
+
+Agent Sandbox 的模板与服务沙箱本身没有阿里云 Terraform resource，服务沙箱由部署脚本通过 E2B SDK 创建。部署脚本会输出 `serviceSandboxId`、公网 `serviceHost` 与私网 `servicePrivateHost`；内网调用使用私网地址，例如：
+
+```text
+https://3000-<sandbox-id>.cn-hangzhou-vpc.sandbox.aliyuncs.com
+```
+
+服务沙箱默认最长存活 24 小时；服务重启或沙箱重建后，Agent 映射和文件工作区会丢失，`qtcloud-provider` 需要处理上游 404 并让调用方重新创建 Agent。

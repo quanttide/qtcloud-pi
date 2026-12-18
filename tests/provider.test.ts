@@ -213,3 +213,48 @@ test("routes expose create, stream messages and delete", async () => {
   });
   assert.equal(afterDeleteResponse.status, 404);
 });
+
+test("routes read, write and delete workspace files", async () => {
+  const sandbox = new FakeSandbox();
+  const calls: FetchCall[] = [];
+  const manager = new AgentManager(config, {
+    sandboxFactory: async () => sandbox,
+    fetchImpl: createFakeFetch(calls),
+    sleep: async () => undefined,
+  });
+  const app = createApp(manager);
+  const created = await app.request("/agents", { method: "POST" });
+  assert.equal(created.status, 201);
+
+  const putFile = await app.request("/agents/sandbox-1/files", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "docs/notes.md", content: "hello" }),
+  });
+  assert.equal(putFile.status, 204);
+  assert.equal(sandbox.files.get("/workspace/docs/notes.md"), "hello");
+  assert.ok(sandbox.commands.some((command) => command.includes("mkdir -p '/workspace/docs'")));
+
+  const getFile = await app.request("/agents/sandbox-1/files?path=docs/notes.md");
+  assert.equal(getFile.status, 200);
+  assert.deepEqual(await getFile.json(), { path: "docs/notes.md", content: "hello" });
+
+  const traversal = await app.request("/agents/sandbox-1/files", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "../escape.txt", content: "no" }),
+  });
+  assert.equal(traversal.status, 400);
+
+  const missingPath = await app.request("/agents/sandbox-1/files");
+  assert.equal(missingPath.status, 400);
+
+  const removeFile = await app.request("/agents/sandbox-1/files?path=docs/notes.md", {
+    method: "DELETE",
+  });
+  assert.equal(removeFile.status, 204);
+  assert.ok(sandbox.commands.some((command) => command.includes("rm -f '/workspace/docs/notes.md'")));
+
+  const unknownAgent = await app.request("/agents/missing/files?path=docs/notes.md");
+  assert.equal(unknownAgent.status, 404);
+});

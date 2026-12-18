@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Sandbox } from "e2b";
+import { pathToFileURL } from "node:url";
 
 const apiKey = process.env.E2B_API_KEY;
 const deepseekApiKey = process.env.DEEPSEEK_API_KEY;
@@ -16,6 +16,8 @@ const servicePort = Number(process.env.SERVICE_PORT ?? 3000);
 const timeoutMs = Number(process.env.SERVICE_TIMEOUT_MS ?? 24 * 60 * 60 * 1000);
 const serviceE2bApiUrl = process.env.SERVICE_E2B_API_URL ?? apiUrl;
 const serviceE2bDomain = process.env.SERVICE_E2B_DOMAIN ?? domain;
+const servicePrivateDomain = process.env.SERVICE_PRIVATE_DOMAIN ?? "cn-hangzhou-vpc.sandbox.aliyuncs.com";
+const allowPublicTraffic = process.env.SERVICE_ALLOW_PUBLIC_TRAFFIC;
 const agentTemplate = process.env.AGENT_TEMPLATE ?? "base";
 const piModel = process.env.PI_MODEL ?? "deepseek/deepseek-flash";
 
@@ -32,6 +34,11 @@ const providerDir = path.join("src", "provider");
 if (!fs.existsSync(path.join(providerDir, "dist", "index.js"))) {
   throw new Error("src/provider/dist/index.js not found, run `npm run build` first");
 }
+const e2bEntry = path.join(providerDir, "node_modules", "e2b", "dist", "index.mjs");
+if (!fs.existsSync(e2bEntry)) {
+  throw new Error("e2b not installed, run `npm ci` in src/provider first");
+}
+const { Sandbox } = await import(pathToFileURL(e2bEntry).href);
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qtcloud-pi-package-"));
 for (const file of ["package.json", "package-lock.json"]) {
@@ -52,6 +59,9 @@ const sandbox = await Sandbox.create(template, {
   domain,
   timeoutMs,
   ...(vpc ? { metadata: { "fc.sandbox.network.vpc": JSON.stringify(vpc) } } : {}),
+  ...(allowPublicTraffic !== undefined
+    ? { network: { allowPublicTraffic: allowPublicTraffic === "true" } }
+    : {}),
 });
 
 try {
@@ -102,12 +112,10 @@ try {
 
   const publicHost = `https://${sandbox.getHost(servicePort)}`;
   console.log("serviceHost=" + publicHost);
-  if (vpc) {
-    console.log(
-      "servicePrivateHost=" +
-        `https://${servicePort}-${sandbox.sandboxId}.${serviceE2bDomain}`,
-    );
-  }
+  console.log(
+    "servicePrivateHost=" +
+      `https://${servicePort}-${sandbox.sandboxId}.${servicePrivateDomain}`,
+  );
   console.log("serviceStatus=healthy");
 } catch (error) {
   await sandbox.kill().catch(() => undefined);
