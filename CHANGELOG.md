@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## [0.1.1-rc.1] - 2026-12-18
+
+- 将 `0.1.1-alpha.3` 提升为 `0.1.1-rc.1`：功能冻结，进入发布候选；服务与文件接口已被 qtcloud `chat` 链路线上验证
+
 ## [0.1.1-alpha.3] - 2026-12-18
 
 - 修复 `GET /agents/{id}/files/list?prefix=docs/` 带尾斜杠前缀被判为非法路径（`path contains invalid segment`）；前缀先去掉尾斜杠再校验
