@@ -88,7 +88,7 @@ export const createE2bSandbox: SandboxFactory = async (options) => {
   };
 };
 
-export const WORKSPACE_ROOT = "/workspace";
+export const WORKSPACE_ROOT = "/tmp/qtcloud-workspace";
 
 export class InvalidPathError extends Error {
   constructor(message: string) {
