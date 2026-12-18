@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 新增 `GET /agents/{id}/files/list?prefix=...`：列出工作区内指定前缀下的文件，返回相对路径列表
+- Pi 进程启动时切换到工作区 `/tmp/qtcloud-workspace`，与工作区文件接口使用同一目录；创建 Agent 时先准备该目录
 - 新增 Agent 工作区文件接口：`PUT/GET/DELETE /agents/{id}/files`，用于向 Pi 沙箱工作区 `/tmp/qtcloud-workspace` 读写和删除文本文件
 - 新增 CI 与部署流水线（`.github/workflows/ci.yml`、`deploy.yml`）以及 Agent Sandbox PrivateLink Terraform（`manifests/terraform/`）
 - 部署脚本补充私网地址输出与可选公网流量开关

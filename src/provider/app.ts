@@ -86,6 +86,26 @@ export function createApp(manager: AgentManager): Hono {
     }
   });
 
+  app.get("/agents/:id/files/list", async (c) => {
+    const id = c.req.param("id");
+    if (!manager.has(id)) {
+      return c.json({ error: `Agent not found: ${id}` }, 404);
+    }
+    const prefix = c.req.query("prefix") ?? "";
+    try {
+      const files = await manager.listFiles(id, prefix);
+      return c.json({ files });
+    } catch (error) {
+      if (error instanceof AgentNotFoundError) {
+        return c.json({ error: error.message }, 404);
+      }
+      if (error instanceof InvalidPathError) {
+        return c.json({ error: error.message }, 400);
+      }
+      return c.json({ error: errorMessage(error) }, 500);
+    }
+  });
+
   app.get("/agents/:id/files", async (c) => {
     const id = c.req.param("id");
     if (!manager.has(id)) {

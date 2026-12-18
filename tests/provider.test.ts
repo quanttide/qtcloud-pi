@@ -34,6 +34,14 @@ class FakeSandbox implements SandboxHandle {
     if (command.includes("curl")) {
       return { stdout: '{"status":"ok"}', stderr: "", exitCode: 0 };
     }
+    if (command.includes("find ")) {
+      const prefix = "/tmp/qtcloud-workspace/";
+      const files = [...this.files.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length))
+        .sort();
+      return { stdout: files.join("\n"), stderr: "", exitCode: 0 };
+    }
     return { stdout: "", stderr: "", exitCode: 0 };
   }
 
@@ -115,7 +123,7 @@ test("create bootstraps sandbox, starts pi server and creates session", async ()
   assert.equal(receivedTemplate, "base");
   assert.equal(sandbox.killed, false);
   assert.equal(sandbox.backgroundCommands.length, 1);
-  assert.match(sandbox.backgroundCommands[0].command, /pi-remote\/dist\/cli\.js start/);
+  assert.match(sandbox.backgroundCommands[0].command, /cd '\/tmp\/qtcloud-workspace' && .*pi-remote\/dist\/cli\.js start/);
   assert.equal(
     sandbox.backgroundCommands[0].envs?.PI_SERVER_PI_COMMAND,
     "/tmp/qtcloud-pi-pi",
@@ -238,6 +246,10 @@ test("routes read, write and delete workspace files", async () => {
   const getFile = await app.request("/agents/sandbox-1/files?path=docs/notes.md");
   assert.equal(getFile.status, 200);
   assert.deepEqual(await getFile.json(), { path: "docs/notes.md", content: "hello" });
+
+  const listFiles = await app.request("/agents/sandbox-1/files/list");
+  assert.equal(listFiles.status, 200);
+  assert.deepEqual(await listFiles.json(), { files: ["docs/notes.md"] });
 
   const traversal = await app.request("/agents/sandbox-1/files", {
     method: "PUT",

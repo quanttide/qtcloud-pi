@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import type { AppConfig } from "./config.js";
-import type { SandboxHandle } from "./sandbox.js";
+import { shellQuote, WORKSPACE_ROOT, type SandboxHandle } from "./sandbox.js";
 
 const PI_SERVER_CONFIG_PATH = "/tmp/qtcloud-pi-pi-server.json";
 const PI_NODE_BIN_PATH = "/tmp/qtcloud-pi-node-bin";
@@ -88,6 +88,7 @@ export class PiServer {
       envs.DEEPSEEK_API_KEY = this.config.deepseekApiKey;
     }
     const command =
+      `cd ${shellQuote(WORKSPACE_ROOT)} && ` +
       `PATH="${dirname(nodeBin)}:/usr/local/bin:/usr/bin:/bin" ` +
       `"${nodeBin}" /tmp/pi/node_modules/@k3_2o/pi-remote/dist/cli.js start ` +
       `--port ${this.config.piPort} --host 0.0.0.0 --config ${PI_SERVER_CONFIG_PATH} ` +

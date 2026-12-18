@@ -57,6 +57,10 @@ export class AgentManager {
         now: this.deps.now,
       });
       await pi.setup();
+      const workspace = await sandbox.run(`mkdir -p ${shellQuote(WORKSPACE_ROOT)}`);
+      if (workspace.exitCode !== 0) {
+        throw new Error(`Failed to prepare workspace directory: ${workspace.stderr || workspace.stdout}`);
+      }
       await pi.start();
       await pi.waitForHealth();
       const sessionId = sandbox.id;
@@ -107,6 +111,23 @@ export class AgentManager {
     const agent = this.require(id);
     const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
     return agent.sandbox.readFile(abs);
+  }
+
+  async listFiles(id: string, prefix = ""): Promise<string[]> {
+    const agent = this.require(id);
+    const cleanPrefix = prefix === "" ? "" : normalizeWorkspacePath(prefix).replace(/\/+$/, "");
+    const target = cleanPrefix === "" ? "." : cleanPrefix;
+    const result = await agent.sandbox.run(
+      `if [ -d ${shellQuote(WORKSPACE_ROOT)} ]; then cd ${shellQuote(WORKSPACE_ROOT)} && find ${shellQuote(target)} -type f -print; fi`,
+    );
+    if (result.exitCode !== 0) {
+      throw new Error(`Failed to list workspace files: ${result.stderr || result.stdout}`);
+    }
+    return result.stdout
+      .split("\n")
+      .map((line) => line.trim().replace(/^\.\//, ""))
+      .filter((line) => line !== "" && !line.split("/").some((part) => part === "" || part === "." || part === ".."))
+      .sort();
   }
 
   async deleteFile(id: string, filePath: string): Promise<void> {
