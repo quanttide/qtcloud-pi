@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentManager } from "../src/provider/agent-manager.js";
 import { createApp } from "../src/provider/app.js";
-import type { AppConfig } from "../src/provider/config.js";
+import { loadConfig, type AppConfig } from "../src/provider/config.js";
 import type { SandboxFactory, SandboxHandle, CommandResult } from "../src/provider/sandbox.js";
 
 const config: AppConfig = {
@@ -15,6 +15,8 @@ const config: AppConfig = {
   piPort: 8000,
   piModel: "deepseek/deepseek-flash",
   deepseekApiKey: "test-deepseek",
+  giteaBaseUrl: "https://gitea.example.com",
+  giteaToken: "test-gitea-token",
   nodeVersion: "22.23.1",
   nodeMirror: "https://npmmirror.com/mirrors/node",
   piRemoteVersion: "0.5.0",
@@ -129,6 +131,8 @@ test("create bootstraps sandbox, starts pi server and creates session", async ()
     "/tmp/qtcloud-pi-pi",
   );
   assert.equal(sandbox.backgroundCommands[0].envs?.DEEPSEEK_API_KEY, "test-deepseek");
+  assert.equal(sandbox.backgroundCommands[0].envs?.GITEA_BASE_URL, "https://gitea.example.com");
+  assert.equal(sandbox.backgroundCommands[0].envs?.GITEA_TOKEN, "test-gitea-token");
   const serverConfig = sandbox.files.get("/tmp/qtcloud-pi-pi-server.json");
   assert.ok(serverConfig);
   assert.deepEqual(JSON.parse(serverConfig), {
@@ -269,4 +273,14 @@ test("routes read, write and delete workspace files", async () => {
 
   const unknownAgent = await app.request("/agents/missing/files?path=docs/notes.md");
   assert.equal(unknownAgent.status, 404);
+});
+
+test("loadConfig reads Gitea integration settings", () => {
+  const cfg = loadConfig({
+    E2B_API_KEY: "test-key",
+    GITEA_BASE_URL: "https://gitea.example.com",
+    GITEA_TOKEN: "test-gitea-token",
+  });
+  assert.equal(cfg.giteaBaseUrl, "https://gitea.example.com");
+  assert.equal(cfg.giteaToken, "test-gitea-token");
 });

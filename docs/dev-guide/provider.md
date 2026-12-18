@@ -62,6 +62,8 @@ DELETE /agents/{id}
 
 服务沙箱环境变量至少包括 `E2B_API_KEY`、`DEEPSEEK_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN`、`AGENT_TEMPLATE`、`PI_MODEL`、`PORT`。私网部署时 `E2B_API_URL` 与 `E2B_DOMAIN` 使用 VPC 私网域名。
 
+服务沙箱可选接收 `GITEA_BASE_URL` 与 `GITEA_TOKEN`（Gitea 机器账号 PAT），并在创建 Agent 时透传至 Pi 进程环境，供 Agent 通过 Git/API 访问自托管 Gitea；凭据由仓库变量 `GITEA_BASE_URL` 与 Actions 密钥 `GITEA_TOKEN` 注入，不写入仓库或构建产物。
+
 部署命令：
 
 ```bash
@@ -153,7 +155,7 @@ PrivateLink 的入站访问与 Sandbox 的 VPC 出站访问是两种不同能力
 - 控制面：`aliyun sandbox` CLI 插件仅覆盖团队、模板、配额、API Key 等控制面操作，沙箱创建与命令执行需通过 E2B SDK；
 - 模板：`base` 与 `code-interpreter-v1` 状态均为 ready；`base` 包含 Node v20.20.2、npm 10.8.2、Python 3.13.13、curl，未预装 Pi；
 - 版本要求：Pi 1.10.0 需要 Node 22（依赖 `node:module` 的 `enableCompileCache`），模板需内置 Node 22 或启动时升级；
-- Pi 配置：通过 `~/.pi/pi-server.json` 的 `piArgs` 指定 `--mode rpc --no-session --model deepseek/deepseek-flash`，环境变量 `DEEPSEEK_API_KEY` 透传至沙箱内 pi 进程；
+- Pi 配置：通过 `~/.pi/pi-server.json` 的 `piArgs` 指定 `--mode rpc --no-session --model deepseek/deepseek-flash`，环境变量 `DEEPSEEK_API_KEY`（以及配置后的 `GITEA_BASE_URL`、`GITEA_TOKEN`）透传至沙箱内 pi 进程；
 - 私网链路：VPC 内客户端经 PrivateLink 私网 DNS 解析 API 域名与服务端口域名，Go 客户端经 HTTPS 完成健康检查、创建会话、SSE 流式响应、多轮会话与删除会话，全部通过；
 - 清理：删除终端节点需先调用 `RemoveZoneFromVpcEndpoint` 移除可用区；沙箱销毁后 Function Compute 创建的 VPC ENI 会延迟回收。
 

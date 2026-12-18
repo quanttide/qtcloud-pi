@@ -87,6 +87,12 @@ export class PiServer {
     if (this.config.deepseekApiKey) {
       envs.DEEPSEEK_API_KEY = this.config.deepseekApiKey;
     }
+    if (this.config.giteaBaseUrl) {
+      envs.GITEA_BASE_URL = this.config.giteaBaseUrl;
+    }
+    if (this.config.giteaToken) {
+      envs.GITEA_TOKEN = this.config.giteaToken;
+    }
     const command =
       `cd ${shellQuote(WORKSPACE_ROOT)} && ` +
       `PATH="${dirname(nodeBin)}:/usr/local/bin:/usr/bin:/bin" ` +

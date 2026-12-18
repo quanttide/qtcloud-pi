@@ -8,6 +8,8 @@ export interface AppConfig {
   piPort: number;
   piModel: string;
   deepseekApiKey?: string;
+  giteaBaseUrl?: string;
+  giteaToken?: string;
   nodeVersion: string;
   nodeMirror: string;
   piRemoteVersion: string;
@@ -39,6 +41,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     piPort: positiveInt(env.PI_PORT, 8000, "PI_PORT"),
     piModel: env.PI_MODEL ?? "deepseek/deepseek-flash",
     deepseekApiKey: env.DEEPSEEK_API_KEY,
+    giteaBaseUrl: env.GITEA_BASE_URL,
+    giteaToken: env.GITEA_TOKEN,
     nodeVersion: env.NODE_VERSION ?? "22.23.1",
     nodeMirror: env.NODE_MIRROR ?? "https://npmmirror.com/mirrors/node",
     piRemoteVersion: env.PI_REMOTE_VERSION ?? "0.5.0",

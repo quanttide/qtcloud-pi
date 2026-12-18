@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 
 const apiKey = process.env.E2B_API_KEY;
 const deepseekApiKey = process.env.DEEPSEEK_API_KEY;
+const giteaBaseUrl = process.env.GITEA_BASE_URL;
+const giteaToken = process.env.GITEA_TOKEN;
 if (!apiKey) throw new Error("E2B_API_KEY is required");
 if (!deepseekApiKey) throw new Error("DEEPSEEK_API_KEY is required");
 
@@ -83,6 +85,8 @@ try {
     AGENT_TEMPLATE: agentTemplate,
     PI_MODEL: piModel,
   };
+  if (giteaBaseUrl) envs.GITEA_BASE_URL = giteaBaseUrl;
+  if (giteaToken) envs.GITEA_TOKEN = giteaToken;
   await sandbox.commands.run(
     "cd /tmp/qtcloud-pi && node dist/index.js > /tmp/qtcloud-pi-provider.log 2>&1",
     { background: true, envs },
