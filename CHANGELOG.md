@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## [Unreleased]
+## [0.1.1-alpha.2] - 2026-12-18
 
 - 服务沙箱新增可选 `GITEA_BASE_URL`、`GITEA_TOKEN` 配置，并在启动 Pi 进程时透传到沙箱环境，供 Agent 访问自托管 Gitea；部署流水线从仓库变量与 Actions 密钥注入
 
