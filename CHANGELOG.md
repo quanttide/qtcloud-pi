@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## [Unreleased]
+## [0.1.1-alpha.1] - 2026-12-18
 
 - 新增 `GET /agents/{id}/files/list?prefix=...`：列出工作区内指定前缀下的文件，返回相对路径列表
 - Pi 进程启动时切换到工作区 `/tmp/qtcloud-workspace`，与工作区文件接口使用同一目录；创建 Agent 时先准备该目录
