@@ -31,7 +31,7 @@ DELETE /agents/{id}
 
 另提供 `GET /health` 作为健康检查接口。
 
-技术选型：TypeScript 与 Hono 构建服务，部署在 Agent Sandbox 极速版；沙箱由 E2B SDK 管理，内部经 Pi RPC 与 Pi 进程通信，上层以 Go HTTP Client 调用。
+技术选型：TypeScript 与 Hono 构建服务，部署在 FC 3.0 按量函数（空闲缩容到 0）；Pi 运行时沙箱由 E2B SDK 按需管理，服务端缓存 Agent 映射并支持按 `agentId` 重连。
 
 ### M4 按需扩展
 

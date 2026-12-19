@@ -22,9 +22,6 @@ export function createApp(manager: AgentManager): Hono {
 
   app.post("/agents/:id/messages", async (c) => {
     const id = c.req.param("id");
-    if (!manager.has(id)) {
-      return c.json({ error: `Agent not found: ${id}` }, 404);
-    }
     const body = (await c.req.json().catch(() => null)) as { message?: unknown } | null;
     const message = body?.message;
     if (typeof message !== "string" || message.length === 0) {
@@ -34,6 +31,9 @@ export function createApp(manager: AgentManager): Hono {
       const upstream = await manager.chat(id, message);
       if (!upstream.ok || !upstream.body) {
         const text = await upstream.text();
+        if (upstream.status === 404) {
+          return c.json({ error: text || `Agent not found: ${id}` }, 404);
+        }
         return c.json({ error: `Pi server error: ${text}` }, 502);
       }
       const headers = new Headers();
@@ -60,12 +60,8 @@ export function createApp(manager: AgentManager): Hono {
     }
   });
 
-
   app.put("/agents/:id/files", async (c) => {
     const id = c.req.param("id");
-    if (!manager.has(id)) {
-      return c.json({ error: `Agent not found: ${id}` }, 404);
-    }
     const body = (await c.req.json().catch(() => null)) as
       | { path?: unknown; content?: unknown }
       | null;
@@ -88,9 +84,6 @@ export function createApp(manager: AgentManager): Hono {
 
   app.get("/agents/:id/files/list", async (c) => {
     const id = c.req.param("id");
-    if (!manager.has(id)) {
-      return c.json({ error: `Agent not found: ${id}` }, 404);
-    }
     const prefix = c.req.query("prefix") ?? "";
     try {
       const files = await manager.listFiles(id, prefix);
@@ -108,9 +101,6 @@ export function createApp(manager: AgentManager): Hono {
 
   app.get("/agents/:id/files", async (c) => {
     const id = c.req.param("id");
-    if (!manager.has(id)) {
-      return c.json({ error: `Agent not found: ${id}` }, 404);
-    }
     const filePath = c.req.query("path");
     if (!filePath) {
       return c.json({ error: "path is required" }, 400);
@@ -131,9 +121,6 @@ export function createApp(manager: AgentManager): Hono {
 
   app.delete("/agents/:id/files", async (c) => {
     const id = c.req.param("id");
-    if (!manager.has(id)) {
-      return c.json({ error: `Agent not found: ${id}` }, 404);
-    }
     const filePath = c.req.query("path");
     if (!filePath) {
       return c.json({ error: "path is required" }, 400);

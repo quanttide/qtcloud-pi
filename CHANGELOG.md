@@ -1,9 +1,11 @@
 # CHANGELOG
 
-## [Unreleased]
+## [0.1.2-alpha.1] - 2026-12-19
 
-- 服务沙箱改用 `qtcloud-pi-service` 低配模板（1 vCPU / 1 GiB），默认存活时间从 24 小时降为 1 小时
-- 部署脚本在服务健康后清理旧的服务沙箱，避免连续发版叠加多个服务沙箱
+- provider HTTP 服务从 Agent Sandbox 服务沙箱迁到 FC 3.0 按量函数（0.5 vCPU / 512 MB，内网 HTTP 触发器，空闲缩容到 0）
+- `AgentManager` 无状态化：内存 Map 只做缓存，缓存未命中时用 E2B SDK `Sandbox.connect` 按 `agentId` 重连运行时沙箱，不重复 setup/start/createSession；沙箱不存在统一转 `404`
+- 新增 `Dockerfile` 与 FC Terraform（函数、RAM 角色、内网 HTTP 触发器），部署流水线改为构建镜像推送 ACR 并 Terraform apply
+- 删除服务沙箱部署脚本；历史服务沙箱的止血改动（低配模板、1 小时 TTL、旧实例清理）随迁移一并收敛
 
 ## [0.1.1] - 2026-12-18
 

@@ -7,16 +7,16 @@
 整体链路如下：
 
 ```text
-Go 服务
+Go 服务（qtcloud-work）
   → HTTP
-    → Agent Sandbox 极速版（qtcloud-pi 服务沙箱）
+    → FC 3.0（qtcloud-pi provider，按量函数，空闲缩容到 0）
       → PrivateLink Interface Endpoint
         → Agent Sandbox 极速版（Pi 运行时沙箱）
           → Pi HTTP Server（pi-remote）
             → Pi RPC 进程
 ```
 
-`qtcloud-pi` 作为 Node.js 服务部署在 Agent Sandbox 极速版的服务沙箱中（默认存活 1 小时），负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
+`qtcloud-pi` 作为 Node.js 服务部署在 FC 3.0 按量函数中（0.5 vCPU / 512 MB，容器镜像，HTTP 内网触发器），负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
 
 一个 Sandbox 运行一个 Pi Server，多个消息复用同一个 Pi 进程，以保留会话连续性并避免频繁创建运行环境。
 
@@ -41,7 +41,7 @@ DELETE /agents/{id}
 ## 技术选型
 
 - `qtcloud-pi`：TypeScript，HTTP 框架使用 Hono；
-- 部署平台：Agent Sandbox 极速版（服务沙箱，基于 FC）；
+- 部署平台：FC 3.0 按量函数（custom-container，内网 HTTP 触发器）；
 - 云端运行环境：Agent Sandbox 极速版；
 - 数据面 SDK：E2B SDK（`e2b@2.50.0`），通过 API Key 创建和管理沙箱；
 - Pi Server：`pi-remote@0.5.0`；
@@ -52,34 +52,19 @@ DELETE /agents/{id}
 
 ## 部署
 
-`qtcloud-pi` 服务运行在 Agent Sandbox 极速版的短时服务沙箱中，不选型 ECS、ACK、Function Compute 或 AgentRun；Pi 运行时沙箱由该服务通过 E2B SDK 创建。
+`qtcloud-pi` 服务运行在 FC 3.0 按量函数中（`qtcloud-pi-prod`，0.5 vCPU / 512 MB，函数超时 300 秒），空闲缩容到 0；Pi 运行时沙箱由服务通过 E2B SDK 按需创建与释放。
 
 部署前置条件：
 
 - 已创建 Agent Sandbox 极速版 API Key（`aliyun sandbox create-api-key`）；
-- 已准备 `base`（Pi 运行时）与 `qtcloud-pi-service`（服务沙箱，1 vCPU / 1 GiB）模板；
-- 如需私网访问，已在服务所在 VPC 创建 Agent Sandbox 的 PrivateLink 终端节点，交换机位于支持可用区。
+- 已准备 `base`（Pi 运行时）模板；
+- 已在 `quanttide-platform` 系统级 VPC 创建 Agent Sandbox 的 PrivateLink 终端节点（Terraform 管理）。
 
-服务沙箱环境变量至少包括 `E2B_API_KEY`、`DEEPSEEK_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN`、`AGENT_TEMPLATE`、`PI_MODEL`、`PORT`。私网部署时 `E2B_API_URL` 与 `E2B_DOMAIN` 使用 VPC 私网域名。
+FC 函数环境变量包括 `E2B_API_KEY`、`DEEPSEEK_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN`、`AGENT_TEMPLATE`、`PI_MODEL`、`PORT`；可选 `GITEA_BASE_URL`、`GITEA_TOKEN`（Gitea 机器账号 PAT，创建 Agent 时透传至 Pi 进程）。私网部署时 `E2B_API_URL` 与 `E2B_DOMAIN` 使用 VPC 私网域名。
 
-服务沙箱可选接收 `GITEA_BASE_URL` 与 `GITEA_TOKEN`（Gitea 机器账号 PAT），并在创建 Agent 时透传至 Pi 进程环境，供 Agent 通过 Git/API 访问自托管 Gitea；凭据由仓库变量 `GITEA_BASE_URL` 与 Actions 密钥 `GITEA_TOKEN` 注入，不写入仓库或构建产物。
+`AgentManager` 只把内存 Map 当缓存：收到请求先查缓存，未命中时按 `agentId` 用 E2B SDK `Sandbox.connect` 重连已有 Pi 运行时沙箱，不重复 setup/start/createSession；沙箱不存在或已过期统一返回 `404`。服务入口为 FC 内网 HTTP 触发器（`disableURLInternet = true`），`qtcloud-work` 的 `QTCLOUD_PI_BASE_URL` 指向该触发器地址。
 
-部署命令：
-
-```bash
-(cd src/provider && npm ci && npm run build)
-E2B_API_KEY=<api-key> DEEPSEEK_API_KEY=<model-key> \
-  VPC_ID=<vpc-id> VSWITCH_ID=<vswitch-id> SECURITY_GROUP_ID=<sg-id> \
-  SERVICE_E2B_API_URL=https://api.cn-hangzhou-vpc.sandbox.aliyuncs.com \
-  SERVICE_E2B_DOMAIN=cn-hangzhou-vpc.sandbox.aliyuncs.com \
-  node scripts/deploy-sandbox.mjs
-```
-
-脚本会从 `qtcloud-pi-service` 模板创建服务沙箱（默认 1 vCPU / 1 GiB，可用 `SERVICE_TEMPLATE` 覆盖）、上传构建产物、启动服务并等待 `/health` 返回正常，随后清理旧的服务沙箱，最后输出服务沙箱 ID 与访问地址。服务沙箱默认超时为 1 小时（`SERVICE_TIMEOUT_MS` 可调整），到期需重新部署或延长生命周期。
-
-私网访问地址为 `https://<PORT>-<sandbox-id>.cn-hangzhou-vpc.sandbox.aliyuncs.com`；服务提供 `GET /health` 作为健康检查路径。Agent 映射保存在服务进程内存，重启服务沙箱会丢失映射。
-
-完整脚本见 [scripts/deploy-sandbox.mjs](../../scripts/deploy-sandbox.mjs)。
+发布由 tag `provider/v*` 触发：构建容器镜像推送 ACR，再通过 Terraform apply 更新 FC 函数与内网触发器。
 
 ## 网络与私网访问
 
@@ -163,7 +148,7 @@ PrivateLink 的入站访问与 Sandbox 的 VPC 出站访问是两种不同能力
 
 部署模板需满足以下条件：
 
-- 服务沙箱模板 `qtcloud-pi-service`：基于 `base` 镜像，1 vCPU / 1 GiB / 10 GiB 磁盘；Pi 运行时模板仍为 `base`；
+- Pi 运行时模板：`base`（2 vCPU / 2 GiB / 10 GiB 磁盘）；`qtcloud-pi-service` 模板仅用于历史服务沙箱，已不再需要；
 
 - 内置 Node 22 及以上版本；
 - 安装 `@k3_2o/pi-remote` 与 `@earendil-works/pi-coding-agent`；
@@ -172,7 +157,7 @@ PrivateLink 的入站访问与 Sandbox 的 VPC 出站访问是两种不同能力
 
 ## 后续步骤
 
-M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/ROADMAP.md) 进入 M3：实现 `qtcloud-pi` 薄适配服务，部署在 Agent Sandbox 极速版，覆盖部署、调用与清理三个动作，并处理中断经 WebSocket、显式 `sessionId`、会话状态内存保存等约束。
+M1 本地验证、M2 私网验证与 M3 薄适配服务已完成；provider 已迁到 FC 3.0 按量函数，运行环境按 Agent 创建与释放。后续按 [ROADMAP](../../src/provider/ROADMAP.md) 进入 M4。
 
 ## 官方资料
 
@@ -185,13 +170,13 @@ M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/R
 仓库包含两条 GitHub Actions 流水线和一组 Terraform：
 
 - `.github/workflows/ci.yml`：推送与 PR 时运行 `npm ci`、类型检查、测试与构建；
-- `.github/workflows/deploy.yml`：推送 `provider/**` tag 或手动触发时，构建并通过 `scripts/deploy-sandbox.mjs` 在 Agent Sandbox 极速版创建新的服务沙箱并清理旧服务沙箱；
-- `manifests/terraform/`：管理 Agent Sandbox 的 PrivateLink 终端节点，挂在 `quanttide-platform` 的系统级 VPC 下，供 `qtcloud-provider` 经内网调用。
+- `.github/workflows/deploy.yml`：推送 `provider/**` tag 或手动触发时，构建镜像推送 ACR，再 Terraform apply 更新 FC 函数与内网 HTTP 触发器；
+- `manifests/terraform/`：管理 FC 函数、RAM 角色、HTTP 内网触发器，以及 Agent Sandbox 的 PrivateLink 终端节点，挂在 `quanttide-platform` 的系统级 VPC 下。
 
-Agent Sandbox 的模板与服务沙箱本身没有阿里云 Terraform resource，服务沙箱由部署脚本通过 E2B SDK 创建。部署脚本会输出 `serviceSandboxId`、公网 `serviceHost` 与私网 `servicePrivateHost`；内网调用使用私网地址，例如：
+FC 内网触发器地址由 Terraform output `fc_http_intranet_url` 输出，形如：
 
 ```text
-https://3000-<sandbox-id>.cn-hangzhou-vpc.sandbox.aliyuncs.com
+https://<function>.<region>-vpc.fcapp.run
 ```
 
-服务沙箱默认最长存活 1 小时；服务重启或沙箱重建后，Agent 映射和文件工作区会丢失，`qtcloud-provider` 需要处理上游 404 并让调用方重新创建 Agent。
+该地址即 qtcloud-work 的 `QTCLOUD_PI_BASE_URL`。FC 函数缩容到 0 后冷启动会重建进程，`AgentManager` 会按 `agentId` 重新连接运行时沙箱；Agent 过期时 qtcloud-work 收到 `404` 并重建 Agent。

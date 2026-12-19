@@ -1,4 +1,4 @@
-import { Sandbox } from "e2b";
+import { Sandbox, SandboxNotFoundError } from "e2b";
 
 export interface CommandResult {
   stdout: string;
@@ -21,24 +21,21 @@ export interface SandboxHandle {
   kill(): Promise<void>;
 }
 
-export interface SandboxOptions {
-  template: string;
+export interface SandboxConnectOptions {
   apiKey: string;
   apiUrl: string;
   domain: string;
   timeoutMs: number;
 }
 
+export interface SandboxOptions extends SandboxConnectOptions {
+  template: string;
+}
+
 export type SandboxFactory = (options: SandboxOptions) => Promise<SandboxHandle>;
+export type SandboxConnector = (id: string, options: SandboxConnectOptions) => Promise<SandboxHandle>;
 
-export const createE2bSandbox: SandboxFactory = async (options) => {
-  const sandbox = await Sandbox.create(options.template, {
-    apiKey: options.apiKey,
-    apiUrl: options.apiUrl,
-    domain: options.domain,
-    timeoutMs: options.timeoutMs,
-  });
-
+function wrapSandbox(sandbox: Sandbox): SandboxHandle {
   return {
     id: sandbox.sandboxId,
     async run(command, runOptions) {
@@ -86,7 +83,33 @@ export const createE2bSandbox: SandboxFactory = async (options) => {
       await sandbox.kill();
     },
   };
+}
+
+export const createE2bSandbox: SandboxFactory = async (options) => {
+  const sandbox = await Sandbox.create(options.template, {
+    apiKey: options.apiKey,
+    apiUrl: options.apiUrl,
+    domain: options.domain,
+    timeoutMs: options.timeoutMs,
+  });
+  return wrapSandbox(sandbox);
 };
+
+export const connectE2bSandbox: SandboxConnector = async (id, options) => {
+  const sandbox = await Sandbox.connect(id, {
+    apiKey: options.apiKey,
+    apiUrl: options.apiUrl,
+    domain: options.domain,
+    timeoutMs: options.timeoutMs,
+  });
+  return wrapSandbox(sandbox);
+};
+
+export function isSandboxNotFoundError(error: unknown): boolean {
+  if (error instanceof SandboxNotFoundError) return true;
+  const statusCode = (error as { statusCode?: unknown } | null)?.statusCode;
+  return statusCode === 404;
+}
 
 export const WORKSPACE_ROOT = "/tmp/qtcloud-workspace";
 

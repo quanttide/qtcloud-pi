@@ -71,6 +71,17 @@ class FakeSandbox implements SandboxHandle {
   }
 }
 
+function sandboxNotFound(id: string): Error {
+  const error = new Error(`Sandbox ${id} not found`) as Error & { statusCode?: number };
+  error.name = "SandboxNotFoundError";
+  error.statusCode = 404;
+  return error;
+}
+
+const missingSandboxConnector = async (id: string): Promise<SandboxHandle> => {
+  throw sandboxNotFound(id);
+};
+
 interface FetchCall {
   url: string;
   init?: RequestInit;
@@ -115,6 +126,7 @@ test("create bootstraps sandbox, starts pi server and creates session", async ()
   };
   const manager = new AgentManager(config, {
     sandboxFactory,
+    sandboxConnector: missingSandboxConnector,
     fetchImpl: createFakeFetch(calls),
     sleep: async () => undefined,
   });
@@ -155,6 +167,7 @@ test("create kills sandbox when setup fails", async () => {
   };
   const manager = new AgentManager(config, {
     sandboxFactory: async () => sandbox,
+    sandboxConnector: missingSandboxConnector,
     fetchImpl: createFakeFetch([]),
     sleep: async () => undefined,
   });
@@ -169,6 +182,7 @@ test("routes expose create, stream messages and delete", async () => {
   const calls: FetchCall[] = [];
   const manager = new AgentManager(config, {
     sandboxFactory: async () => sandbox,
+    sandboxConnector: missingSandboxConnector,
     fetchImpl: createFakeFetch(calls),
     sleep: async () => undefined,
   });
@@ -231,6 +245,7 @@ test("routes read, write and delete workspace files", async () => {
   const calls: FetchCall[] = [];
   const manager = new AgentManager(config, {
     sandboxFactory: async () => sandbox,
+    sandboxConnector: missingSandboxConnector,
     fetchImpl: createFakeFetch(calls),
     sleep: async () => undefined,
   });
@@ -277,6 +292,55 @@ test("routes read, write and delete workspace files", async () => {
 
   const unknownAgent = await app.request("/agents/missing/files?path=docs/notes.md");
   assert.equal(unknownAgent.status, 404);
+});
+
+
+test("reconnects to an existing sandbox when cache is empty", async () => {
+  const sandbox = new FakeSandbox();
+  const calls: FetchCall[] = [];
+  let connectedID = "";
+  const manager = new AgentManager(config, {
+    sandboxConnector: async (id) => {
+      connectedID = id;
+      return sandbox;
+    },
+    fetchImpl: createFakeFetch(calls),
+    sleep: async () => undefined,
+  });
+
+  const response = await manager.chat("sandbox-1", "继续聊");
+  assert.equal(response.status, 200);
+  assert.equal(connectedID, "sandbox-1");
+  assert.equal(sandbox.backgroundCommands.length, 0);
+  assert.equal(sandbox.commands.some((command) => command.includes("qtcloud-pi-setup")), false);
+  const chatCall = calls.find((call) => call.url.endsWith("/v1/chat"));
+  assert.ok(chatCall);
+  assert.deepEqual(JSON.parse(String(chatCall.init?.body)), {
+    sessionId: "sandbox-1",
+    message: "继续聊",
+  });
+});
+
+test("maps missing sandbox connector errors to 404", async () => {
+  const manager = new AgentManager(config, {
+    sandboxConnector: missingSandboxConnector,
+    fetchImpl: createFakeFetch([]),
+    sleep: async () => undefined,
+  });
+  const app = createApp(manager);
+
+  const messageResponse = await app.request("/agents/missing/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "hi" }),
+  });
+  assert.equal(messageResponse.status, 404);
+
+  const fileResponse = await app.request("/agents/missing/files?path=docs/notes.md");
+  assert.equal(fileResponse.status, 404);
+
+  const deleteResponse = await app.request("/agents/missing", { method: "DELETE" });
+  assert.equal(deleteResponse.status, 404);
 });
 
 test("loadConfig reads Gitea integration settings", () => {
