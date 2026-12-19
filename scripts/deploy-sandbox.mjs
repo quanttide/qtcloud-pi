@@ -13,9 +13,9 @@ if (!deepseekApiKey) throw new Error("DEEPSEEK_API_KEY is required");
 
 const apiUrl = process.env.E2B_API_URL ?? "https://api.cn-hangzhou.sandbox.aliyuncs.com";
 const domain = process.env.E2B_DOMAIN ?? "cn-hangzhou.sandbox.aliyuncs.com";
-const template = process.env.SERVICE_TEMPLATE ?? "base";
+const template = process.env.SERVICE_TEMPLATE ?? "qtcloud-pi-service";
 const servicePort = Number(process.env.SERVICE_PORT ?? 3000);
-const timeoutMs = Number(process.env.SERVICE_TIMEOUT_MS ?? 24 * 60 * 60 * 1000);
+const timeoutMs = Number(process.env.SERVICE_TIMEOUT_MS ?? 60 * 60 * 1000);
 const serviceE2bApiUrl = process.env.SERVICE_E2B_API_URL ?? apiUrl;
 const serviceE2bDomain = process.env.SERVICE_E2B_DOMAIN ?? domain;
 const servicePrivateDomain = process.env.SERVICE_PRIVATE_DOMAIN ?? "cn-hangzhou-vpc.sandbox.aliyuncs.com";
@@ -42,6 +42,32 @@ if (!fs.existsSync(e2bEntry)) {
 }
 const { Sandbox } = await import(pathToFileURL(e2bEntry).href);
 
+async function cleanupOldServiceSandboxes(currentSandboxId) {
+  const paginator = Sandbox.list({
+    apiKey,
+    apiUrl,
+    domain,
+    query: {
+      metadata: { "qtcloud-pi-role": "service" },
+      state: ["running", "paused"],
+    },
+  });
+  while (paginator.hasNext) {
+    const sandboxes = await paginator.nextItems();
+    for (const item of sandboxes) {
+      if (item.sandboxId === currentSandboxId) continue;
+      try {
+        const killed = await Sandbox.kill(item.sandboxId, { apiKey, apiUrl, domain });
+        console.log(`oldServiceSandbox=${item.sandboxId} killed=${killed}`);
+      } catch (error) {
+        console.warn(
+          `failed to kill old service sandbox ${item.sandboxId}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+}
+
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "qtcloud-pi-package-"));
 for (const file of ["package.json", "package-lock.json"]) {
   fs.copyFileSync(path.join(providerDir, file), path.join(tmpDir, file));
@@ -60,7 +86,10 @@ const sandbox = await Sandbox.create(template, {
   apiUrl,
   domain,
   timeoutMs,
-  ...(vpc ? { metadata: { "fc.sandbox.network.vpc": JSON.stringify(vpc) } } : {}),
+  metadata: {
+    "qtcloud-pi-role": "service",
+    ...(vpc ? { "fc.sandbox.network.vpc": JSON.stringify(vpc) } : {}),
+  },
   ...(allowPublicTraffic !== undefined
     ? { network: { allowPublicTraffic: allowPublicTraffic === "true" } }
     : {}),
@@ -112,6 +141,14 @@ try {
       "cat /tmp/qtcloud-pi-provider.log 2>/dev/null || true",
     ).catch(() => ({ stdout: "", stderr: "" }));
     throw new Error("service did not become healthy: " + (log.stdout || log.stderr || ""));
+  }
+
+  try {
+    await cleanupOldServiceSandboxes(sandbox.sandboxId);
+  } catch (error) {
+    console.warn(
+      `failed to clean up old service sandboxes: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 
   const publicHost = `https://${sandbox.getHost(servicePort)}`;

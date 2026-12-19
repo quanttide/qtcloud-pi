@@ -16,7 +16,7 @@ Go 服务
             → Pi RPC 进程
 ```
 
-`qtcloud-pi` 作为 Node.js 服务部署在 Agent Sandbox 极速版的长驻沙箱中，负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
+`qtcloud-pi` 作为 Node.js 服务部署在 Agent Sandbox 极速版的服务沙箱中（默认存活 1 小时），负责创建 Sandbox、在 Sandbox 内启动 Pi Server、获取访问地址、调用或转发请求，以及释放 Sandbox。Pi 的会话管理、消息处理与流式传输复用现成的 Pi Server，不重新实现。
 
 一个 Sandbox 运行一个 Pi Server，多个消息复用同一个 Pi 进程，以保留会话连续性并避免频繁创建运行环境。
 
@@ -41,7 +41,7 @@ DELETE /agents/{id}
 ## 技术选型
 
 - `qtcloud-pi`：TypeScript，HTTP 框架使用 Hono；
-- 部署平台：Agent Sandbox 极速版（长驻服务沙箱，基于 FC）；
+- 部署平台：Agent Sandbox 极速版（服务沙箱，基于 FC）；
 - 云端运行环境：Agent Sandbox 极速版；
 - 数据面 SDK：E2B SDK（`e2b@2.50.0`），通过 API Key 创建和管理沙箱；
 - Pi Server：`pi-remote@0.5.0`；
@@ -52,12 +52,12 @@ DELETE /agents/{id}
 
 ## 部署
 
-`qtcloud-pi` 服务运行在 Agent Sandbox 极速版的长驻沙箱中，不选型 ECS、ACK、Function Compute 或 AgentRun；Pi 运行时沙箱由该服务通过 E2B SDK 创建。
+`qtcloud-pi` 服务运行在 Agent Sandbox 极速版的短时服务沙箱中，不选型 ECS、ACK、Function Compute 或 AgentRun；Pi 运行时沙箱由该服务通过 E2B SDK 创建。
 
 部署前置条件：
 
 - 已创建 Agent Sandbox 极速版 API Key（`aliyun sandbox create-api-key`）；
-- 已准备 `base` 模板；
+- 已准备 `base`（Pi 运行时）与 `qtcloud-pi-service`（服务沙箱，1 vCPU / 1 GiB）模板；
 - 如需私网访问，已在服务所在 VPC 创建 Agent Sandbox 的 PrivateLink 终端节点，交换机位于支持可用区。
 
 服务沙箱环境变量至少包括 `E2B_API_KEY`、`DEEPSEEK_API_KEY`、`E2B_API_URL`、`E2B_DOMAIN`、`AGENT_TEMPLATE`、`PI_MODEL`、`PORT`。私网部署时 `E2B_API_URL` 与 `E2B_DOMAIN` 使用 VPC 私网域名。
@@ -75,7 +75,7 @@ E2B_API_KEY=<api-key> DEEPSEEK_API_KEY=<model-key> \
   node scripts/deploy-sandbox.mjs
 ```
 
-脚本会从 `base` 模板创建沙箱、上传构建产物、启动服务并等待 `/health` 返回正常，最后输出服务沙箱 ID 与访问地址。沙箱默认超时为 24 小时（`SERVICE_TIMEOUT_MS` 可调整），到期需重新部署或延长生命周期。
+脚本会从 `qtcloud-pi-service` 模板创建服务沙箱（默认 1 vCPU / 1 GiB，可用 `SERVICE_TEMPLATE` 覆盖）、上传构建产物、启动服务并等待 `/health` 返回正常，随后清理旧的服务沙箱，最后输出服务沙箱 ID 与访问地址。服务沙箱默认超时为 1 小时（`SERVICE_TIMEOUT_MS` 可调整），到期需重新部署或延长生命周期。
 
 私网访问地址为 `https://<PORT>-<sandbox-id>.cn-hangzhou-vpc.sandbox.aliyuncs.com`；服务提供 `GET /health` 作为健康检查路径。Agent 映射保存在服务进程内存，重启服务沙箱会丢失映射。
 
@@ -163,6 +163,8 @@ PrivateLink 的入站访问与 Sandbox 的 VPC 出站访问是两种不同能力
 
 部署模板需满足以下条件：
 
+- 服务沙箱模板 `qtcloud-pi-service`：基于 `base` 镜像，1 vCPU / 1 GiB / 10 GiB 磁盘；Pi 运行时模板仍为 `base`；
+
 - 内置 Node 22 及以上版本；
 - 安装 `@k3_2o/pi-remote` 与 `@earendil-works/pi-coding-agent`；
 - 提供 `DEEPSEEK_API_KEY` 等模型凭据；
@@ -183,7 +185,7 @@ M1 本地验证与 M2 私网验证已完成，按 [ROADMAP](../../src/provider/R
 仓库包含两条 GitHub Actions 流水线和一组 Terraform：
 
 - `.github/workflows/ci.yml`：推送与 PR 时运行 `npm ci`、类型检查、测试与构建；
-- `.github/workflows/deploy.yml`：推送 `provider/**` tag 或手动触发时，构建并通过 `scripts/deploy-sandbox.mjs` 在 Agent Sandbox 极速版创建新的服务沙箱；
+- `.github/workflows/deploy.yml`：推送 `provider/**` tag 或手动触发时，构建并通过 `scripts/deploy-sandbox.mjs` 在 Agent Sandbox 极速版创建新的服务沙箱并清理旧服务沙箱；
 - `manifests/terraform/`：管理 Agent Sandbox 的 PrivateLink 终端节点，挂在 `quanttide-platform` 的系统级 VPC 下，供 `qtcloud-provider` 经内网调用。
 
 Agent Sandbox 的模板与服务沙箱本身没有阿里云 Terraform resource，服务沙箱由部署脚本通过 E2B SDK 创建。部署脚本会输出 `serviceSandboxId`、公网 `serviceHost` 与私网 `servicePrivateHost`；内网调用使用私网地址，例如：
@@ -192,4 +194,4 @@ Agent Sandbox 的模板与服务沙箱本身没有阿里云 Terraform resource�
 https://3000-<sandbox-id>.cn-hangzhou-vpc.sandbox.aliyuncs.com
 ```
 
-服务沙箱默认最长存活 24 小时；服务重启或沙箱重建后，Agent 映射和文件工作区会丢失，`qtcloud-provider` 需要处理上游 404 并让调用方重新创建 Agent。
+服务沙箱默认最长存活 1 小时；服务重启或沙箱重建后，Agent 映射和文件工作区会丢失，`qtcloud-provider` 需要处理上游 404 并让调用方重新创建 Agent。

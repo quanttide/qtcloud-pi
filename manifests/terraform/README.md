@@ -1,11 +1,11 @@
 # qtcloud-pi 部署选型（IaC）
 
-`qtcloud-pi` 运行在阿里云 Agent Sandbox 极速版的长驻服务沙箱中，Pi 运行时由服务通过 E2B SDK 创建。
+`qtcloud-pi` 运行在阿里云 Agent Sandbox 极速版的服务沙箱中（默认存活 1 小时），Pi 运行时由服务通过 E2B SDK 创建。
 
 ## 管理边界
 
 - **Terraform（本目录）**：Agent Sandbox 的 PrivateLink 终端节点，挂在 `quanttide-platform` 的系统级 VPC 下，供 `qtcloud-provider` 经内网访问。
-- **CI / 部署脚本**：`scripts/deploy-sandbox.mjs` 创建服务沙箱、上传构建产物、启动 Hono 服务；
+- **CI / 部署脚本**：`scripts/deploy-sandbox.mjs` 使用 `qtcloud-pi-service` 模板创建服务沙箱、上传构建产物、启动 Hono 服务，并在健康后清理旧服务沙箱；
 - **Agent Sandbox 控制面资源**（模板、API Key）：当前 `aliyun/alicloud` Terraform provider 没有对应 resource，使用 `aliyun sandbox` CLI 管理，见 [provider 开发指南](../../docs/dev-guide/provider.md)。
 
 ## 使用
