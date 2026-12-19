@@ -42,28 +42,49 @@ if (!fs.existsSync(e2bEntry)) {
 }
 const { Sandbox } = await import(pathToFileURL(e2bEntry).href);
 
+async function killOldSandbox(item, reason) {
+  try {
+    const killed = await Sandbox.kill(item.sandboxId, { apiKey, apiUrl, domain });
+    console.log(`oldServiceSandbox=${item.sandboxId} reason=${reason} killed=${killed}`);
+  } catch (error) {
+    console.warn(
+      `failed to kill old service sandbox ${item.sandboxId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 async function cleanupOldServiceSandboxes(currentSandboxId) {
-  const paginator = Sandbox.list({
-    apiKey,
-    apiUrl,
-    domain,
+  const connection = { apiKey, apiUrl, domain };
+
+  const markedPaginator = Sandbox.list({
+    ...connection,
     query: {
       metadata: { "qtcloud-pi-role": "service" },
       state: ["running", "paused"],
     },
   });
-  while (paginator.hasNext) {
-    const sandboxes = await paginator.nextItems();
+  while (markedPaginator.hasNext) {
+    const sandboxes = await markedPaginator.nextItems();
     for (const item of sandboxes) {
       if (item.sandboxId === currentSandboxId) continue;
-      try {
-        const killed = await Sandbox.kill(item.sandboxId, { apiKey, apiUrl, domain });
-        console.log(`oldServiceSandbox=${item.sandboxId} killed=${killed}`);
-      } catch (error) {
-        console.warn(
-          `failed to kill old service sandbox ${item.sandboxId}: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      await killOldSandbox(item, "service");
+    }
+  }
+
+  // 旧版部署脚本未写入角色标记，默认使用 24 小时 TTL；Pi 运行时沙箱为 30 分钟，
+  // 因此 base 模板上存活时长超过 1 小时的沙箱按旧服务沙箱清理。
+  const legacyPaginator = Sandbox.list({
+    ...connection,
+    query: { template: "base", state: ["running", "paused"] },
+  });
+  while (legacyPaginator.hasNext) {
+    const sandboxes = await legacyPaginator.nextItems();
+    for (const item of sandboxes) {
+      if (item.sandboxId === currentSandboxId) continue;
+      if (item.metadata && item.metadata["qtcloud-pi-role"]) continue;
+      const ttlMs = item.endAt.getTime() - item.startedAt.getTime();
+      if (ttlMs <= 60 * 60 * 1000) continue;
+      await killOldSandbox(item, "legacy-service");
     }
   }
 }
