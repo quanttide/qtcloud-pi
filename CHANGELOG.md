@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## [Unreleased]
+
+- 新增 `src/cli`：Rust CLI `qtcloud-pi`（`memory inventory` / `memory lint` / `session export` / `session check` / `policy apply` / `policy check`），移植 pi 记忆池的盘点与体检、会话导出与脱敏、记忆写入判据补丁
+
 ## [0.1.2-alpha.1] - 2026-12-19
 
 - provider HTTP 服务从 Agent Sandbox 服务沙箱迁到 FC 3.0 按量函数（0.5 vCPU / 512 MB，内网 HTTP 触发器，空闲缩容到 0）

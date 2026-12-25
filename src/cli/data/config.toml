@@ -1,0 +1,18 @@
+# qtcloud-pi 的装载配置。
+#
+# 落点口径：命令行 --out > 环境变量 QTCLOUD_PI_OUT > 本文件 output.root > 报错退出。
+# 随包缺省不设导出目录——导出到哪里是使用者的决定，工具不替他猜。
+
+[output]
+# 归档目录。文件名由工具按 <YYYY-MM-DD>-<会话id>.md / .jsonl 生成。
+# root = "~/repos/quanttide/adapters/quanttide-pi/data/archive/pi/sessions"
+
+[rules]
+# 脱敏规则表（规则引擎读它，代码里不写死任何密钥形态）。
+file = "rules/secrets.toml"
+
+[select]
+# 默认项目；留空 = 不过滤项目（pi 的项目名 = 会话启动目录的 basename）。
+project = ""
+# 默认排除已归档会话；manifest.json 里有的会话不再重复导出。
+exclude_exported = true
