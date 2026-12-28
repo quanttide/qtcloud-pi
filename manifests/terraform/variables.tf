@@ -67,15 +67,15 @@ variable "pi_port" {
 }
 
 variable "fc_cpu" {
-  description = "FC 函数 CPU（vCPU）"
+  description = "FC 函数 CPU（vCPU）（v0.1.2 存算分离起步值 2，按实测调）"
   type        = number
-  default     = 0.5
+  default     = 2
 }
 
 variable "fc_memory" {
-  description = "FC 函数内存（MB）"
+  description = "FC 函数内存（MB）（v0.1.2 存算分离起步值 4096，按实测调）"
   type        = number
-  default     = 512
+  default     = 4096
 }
 
 variable "fc_disk_size" {
@@ -85,15 +85,15 @@ variable "fc_disk_size" {
 }
 
 variable "fc_timeout" {
-  description = "FC 函数超时（秒）"
+  description = "FC 函数超时（秒）（v0.1.2 存算分离起步值 1800，按实测调）"
   type        = number
-  default     = 300
+  default     = 1800
 }
 
 variable "fc_instance_concurrency" {
-  description = "FC 单实例并发请求数"
+  description = "FC 单实例并发请求数（v0.1.2 存算分离起步值 2，按实测调）"
   type        = number
-  default     = 10
+  default     = 2
 }
 
 variable "fc_internet_access" {
@@ -151,4 +151,48 @@ variable "pi_model" {
   description = "Pi 模型"
   type        = string
   default     = "deepseek/deepseek-flash"
+}
+
+# ---- v0.1.2 存算分离存储底座 ----
+
+variable "db_name" {
+  description = "RDS 数据库名（创建在系统级共享实例上）"
+  type        = string
+  default     = "qtcloud_pi"
+}
+
+variable "db_username" {
+  description = "RDS 数据库账号名"
+  type        = string
+  default     = "qtcloud_pi"
+}
+
+variable "db_password" {
+  description = "RDS 数据库账号密码（8-32 位，含大小写字母与数字）"
+  type        = string
+  sensitive   = true
+}
+
+variable "oss_bucket_name" {
+  description = "qtcloud-pi 数据桶名（OSS 全局唯一）：归档、导出与产物交换"
+  type        = string
+  default     = "qtcloud-pi-data"
+}
+
+variable "fc_nas_user_id" {
+  description = "FC 挂载 NAS 和运行 Pi 容器使用的 UID"
+  type        = number
+  default     = 1000
+}
+
+variable "fc_nas_group_id" {
+  description = "FC 挂载 NAS 和运行 Pi 容器使用的 GID"
+  type        = number
+  default     = 1000
+}
+
+variable "nas_mount_dir" {
+  description = "独占 NAS 导出根直接挂载到该目录；会话目录为其下 sessions/<piSessionId>/{agent,workspace}"
+  type        = string
+  default     = "/mnt/qtcloud-pi"
 }

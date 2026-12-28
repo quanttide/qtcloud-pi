@@ -18,10 +18,19 @@ resource "alicloud_ram_role_policy_attachment" "fc_vpc" {
   role_name   = alicloud_ram_role.fc.role_name
 }
 
+resource "alicloud_ram_role_policy_attachment" "fc_oss" {
+  policy_name = alicloud_ram_policy.fc_oss.policy_name
+  policy_type = "Custom"
+  role_name   = alicloud_ram_role.fc.role_name
+}
+
 # 函数计算（FC 3.0）：qtcloud-pi provider 按量运行，空闲缩容到 0，
 # 运行时沙箱由 provider 通过 E2B SDK 按需创建与释放。
 resource "alicloud_fcv3_function" "this" {
-  depends_on = [alicloud_ram_role_policy_attachment.fc_vpc]
+  depends_on = [
+    alicloud_ram_role_policy_attachment.fc_vpc,
+    alicloud_ram_role_policy_attachment.fc_oss,
+  ]
 
   function_name        = local.app_name_prefix
   description          = "qtcloud-pi provider 服务（Pi Agent 薄适配，按需调用）"
@@ -40,6 +49,15 @@ resource "alicloud_fcv3_function" "this" {
     vpc_id            = local.platform.vpc_id
     vswitch_ids       = [local.platform.vswitch_id]
     security_group_id = local.platform.security_group_id
+  }
+
+  nas_config {
+    user_id  = var.fc_nas_user_id
+    group_id = var.fc_nas_group_id
+    mount_points {
+      server_addr = "${alicloud_nas_mount_target.pi.mount_target_domain}:/"
+      mount_dir   = var.nas_mount_dir
+    }
   }
 
   custom_container_config {
@@ -66,6 +84,15 @@ resource "alicloud_fcv3_function" "this" {
     E2B_DOMAIN       = var.e2b_domain
     AGENT_TEMPLATE   = var.agent_template
     PI_MODEL         = var.pi_model
+
+    # v0.1.2 存算分离：NAS 会话根 + 共享 RDS 独立库台账 + 私有 OSS 桶归档
+    PI_DATA_ROOT           = var.nas_mount_dir
+    QTCLOUD_PI_DB_HOST     = local.platform.rds_connection_string
+    QTCLOUD_PI_DB_PORT     = tostring(local.platform.rds_port)
+    QTCLOUD_PI_DB_NAME     = alicloud_db_database.this.data_base_name
+    QTCLOUD_PI_DB_USER     = alicloud_db_account.this.account_name
+    QTCLOUD_PI_DB_PASSWORD = var.db_password
+    QTCLOUD_PI_OSS_BUCKET  = alicloud_oss_bucket.data.bucket
   }
 
   tags = {
