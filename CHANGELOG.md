@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-### Added（v0.1.2-alpha.2 存算分离，本地已提交未发版）
+## [0.1.2-alpha.2] - 2026-12-28
+
+已打 tag `provider/v0.1.2-alpha.2` 并由 CI 部署：quality-gate、镜像构建推送 ACR、Terraform Apply 全绿；真实创建 RDS 库 `qtcloud_pi`（共享实例 `pgm-bp138z9baxr9bk50`）、独占性能 NAS（挂载 `/mnt/qtcloud-pi`）、OSS 桶 `qtcloud-pi-data`，FC `qtcloud-pi-prod` 原地更新（11 added / 1 changed / 0 destroyed）。内网触发器仅 VPC 可达，真实模型冷恢复端到端待 VPC/FC 环境冒烟。
+
+### Added（v0.1.2-alpha.2 存算分离合并版）
 
 - Terraform 存储底座：独占性能型 NAS（FC 挂载 `/mnt/qtcloud-pi`）、共享 RDS 实例上的独立库/账号 `qtcloud_pi`（DBOwner）与 `pi_sessions`/`session_events` 幂等 DDL（`src/provider/migrations/001_init.sql`，PostgreSQL 16 实跑验证）、私有 OSS 桶 `qtcloud-pi-data` 与 FC 最小 OSS 权限；FC 规格起步调为 2 vCPU / 4 GB / 1800s / 单实例并发 2。
 - 出厂镜像 `Dockerfile` 运行阶段改 `node:22-bookworm-slim`，全局锁版本预装 `@earendil-works/pi-coding-agent@1.10.0` 与 `@k3_2o/pi-remote@0.5.0`，运行用户 uid/gid=1000 对齐 NAS。
