@@ -45,6 +45,8 @@ export interface SessionStore {
   addEvent(id: string, type: string, actor: string | null, detail?: unknown): Promise<void>;
   listActive(limit?: number): Promise<SessionRecord[]>;
   listExpiredActive(now?: Date, limit?: number): Promise<SessionRecord[]>;
+  listDeleted(limit?: number): Promise<SessionRecord[]>;
+  listAll(limit?: number): Promise<SessionRecord[]>;
   close(): Promise<void>;
 }
 
@@ -210,6 +212,27 @@ export class PgSessionStore implements SessionStore {
        order by expires_at asc
        limit $2`,
       [now, limit],
+    );
+    return result.rows.map(toRecord);
+  }
+
+  async listDeleted(limit = 500): Promise<SessionRecord[]> {
+    const result = await this.pool.query<SessionRow>(
+      `select ${SESSION_COLUMNS} from pi_sessions
+       where status = 'deleted'
+       order by deleted_at asc nulls last
+       limit $1`,
+      [limit],
+    );
+    return result.rows.map(toRecord);
+  }
+
+  async listAll(limit = 500): Promise<SessionRecord[]> {
+    const result = await this.pool.query<SessionRow>(
+      `select ${SESSION_COLUMNS} from pi_sessions
+       order by created_at desc
+       limit $1`,
+      [limit],
     );
     return result.rows.map(toRecord);
   }

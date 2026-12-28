@@ -203,6 +203,16 @@ class FakeSessionStore implements SessionStore {
     return [];
   }
 
+  async listDeleted(limit = 500): Promise<SessionRecord[]> {
+    return [...this.records.values()]
+      .filter((record) => record.status === "deleted")
+      .slice(0, limit);
+  }
+
+  async listAll(limit = 500): Promise<SessionRecord[]> {
+    return [...this.records.values()].slice(0, limit);
+  }
+
   async close(): Promise<void> {}
 }
 
