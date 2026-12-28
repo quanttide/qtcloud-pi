@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { AppConfig } from "./config.js";
 import { LocalExecution } from "./local-exec.js";
 import { PiServer } from "./pi-server.js";
 import type { SandboxHandle } from "./sandbox.js";
+import type { SessionRecord, SessionStore } from "./session-store.js";
 
 export interface SandboxHandleLike extends SandboxHandle {
   listFiles(prefix?: string): Promise<string[]>;
@@ -36,6 +38,8 @@ export interface AgentManagerDeps {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  store?: SessionStore;
+  instanceId?: string;
 }
 
 const PORT_WINDOW = 200;
@@ -46,6 +50,8 @@ export class AgentManager {
   private readonly usedPorts = new Set<number>();
   private readonly executionFactory: ExecutionFactory;
   private readonly createId: () => string;
+  private readonly store?: SessionStore;
+  private readonly instanceId: string;
   private nextPort: number;
 
   constructor(
@@ -55,7 +61,18 @@ export class AgentManager {
     this.executionFactory =
       deps.executionFactory ?? ((options) => new LocalExecution(options));
     this.createId = deps.createId ?? (() => `pis-${randomUUID()}`);
+    this.store = deps.store;
+    this.instanceId = deps.instanceId ?? hostname();
     this.nextPort = config.piPort;
+  }
+
+  private dirsFor(id: string): { sessionRoot: string; workspaceRoot: string; agentDir: string } {
+    const sessionRoot = join(this.config.dataRoot, "sessions", id);
+    return {
+      sessionRoot,
+      workspaceRoot: join(sessionRoot, "workspace"),
+      agentDir: join(sessionRoot, "agent"),
+    };
   }
 
   private allocatePort(): number {
@@ -70,10 +87,8 @@ export class AgentManager {
     throw new Error("No available Pi server ports");
   }
 
-  async create(): Promise<{ id: string }> {
-    const id = this.createId();
-    const workspaceRoot = join(this.config.dataRoot, "sessions", id, "workspace");
-    const agentDir = join(this.config.dataRoot, "sessions", id, "agent");
+  private async bootAgent(id: string): Promise<AgentRecord> {
+    const { workspaceRoot, agentDir } = this.dirsFor(id);
     const port = this.allocatePort();
     let exec: SandboxHandleLike | undefined;
     try {
@@ -92,9 +107,10 @@ export class AgentManager {
       await pi.start();
       await pi.waitForHealth();
       await pi.createSession(id);
-      this.agents.set(id, { id, sessionId: id, sandbox: exec, pi });
+      const record: AgentRecord = { id, sessionId: id, sandbox: exec, pi };
+      this.agents.set(id, record);
       this.agentPorts.set(id, port);
-      return { id };
+      return record;
     } catch (error) {
       if (exec) {
         await exec.kill().catch(() => undefined);
@@ -102,6 +118,31 @@ export class AgentManager {
       this.usedPorts.delete(port);
       throw error;
     }
+  }
+
+  async create(): Promise<{ id: string }> {
+    const id = this.createId();
+    const record = await this.bootAgent(id);
+    if (this.store) {
+      try {
+        await this.store.create({
+          id,
+          nasDir: this.dirsFor(id).sessionRoot,
+          model: this.config.piModel,
+          template: this.config.template,
+          fcInstanceId: this.instanceId,
+        });
+      } catch (error) {
+        await record.sandbox.kill().catch(() => undefined);
+        this.agents.delete(id);
+        this.releasePort(id);
+        throw error;
+      }
+      await this.store
+        .addEvent(id, "created", this.instanceId)
+        .catch((err) => console.error("session store addEvent failed:", err));
+    }
+    return { id };
   }
 
   has(id: string): boolean {
@@ -112,21 +153,41 @@ export class AgentManager {
     return this.agents.get(id);
   }
 
-  private require(id: string): AgentRecord {
-    const agent = this.agents.get(id);
-    if (!agent) {
+  private async requireAgent(id: string): Promise<AgentRecord> {
+    const cached = this.agents.get(id);
+    if (cached) return cached;
+    if (!this.store) {
       throw new AgentNotFoundError(id);
     }
-    return agent;
+    const rec: SessionRecord | null = await this.store.get(id);
+    if (!rec || rec.status !== "active") {
+      throw new AgentNotFoundError(id);
+    }
+    const workspaceStat = await stat(join(rec.nasDir, "workspace")).catch(() => null);
+    const agentStat = await stat(join(rec.nasDir, "agent")).catch(() => null);
+    if (!workspaceStat?.isDirectory() || !agentStat?.isDirectory()) {
+      throw new AgentNotFoundError(id);
+    }
+    const booted = await this.bootAgent(id);
+    await this.store
+      .addEvent(id, "resumed", this.instanceId)
+      .catch((err) => console.error("session store addEvent failed:", err));
+    await this.store
+      .touch(id)
+      .catch((err) => console.error("session store touch failed:", err));
+    return booted;
   }
 
   async chat(id: string, message: string): Promise<Response> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     try {
-      return await agent.pi.chat(agent.sessionId, message);
+      const response = await agent.pi.chat(agent.sessionId, message);
+      void this.store?.touch(id).catch(() => undefined);
+      return response;
     } catch (error) {
       // 上游 pi-remote 不可用意味着该本地会话进程已不可信：停掉它并释放端口，
       // 避免遗留孤儿 pi-remote 进程；之后该 id 统一 404，由调用方新开 piSession。
+      // 进程级失败只丢热进程，不把台账 markStatus deleted，下次请求可再次冷恢复。
       await agent.sandbox.kill().catch(() => undefined);
       this.agents.delete(id);
       this.releasePort(id);
@@ -135,12 +196,18 @@ export class AgentManager {
   }
 
   async delete(id: string): Promise<void> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     try {
       await agent.sandbox.kill();
     } finally {
       this.agents.delete(id);
       this.releasePort(id);
+    }
+    if (this.store) {
+      await this.store.markStatus(id, "deleted");
+      await this.store
+        .addEvent(id, "deleted", this.instanceId)
+        .catch((err) => console.error("session store addEvent failed:", err));
     }
   }
 
@@ -153,22 +220,22 @@ export class AgentManager {
   }
 
   async writeFile(id: string, filePath: string, content: string): Promise<void> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     await agent.sandbox.writeFile(filePath, content);
   }
 
   async readFile(id: string, filePath: string): Promise<string> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     return agent.sandbox.readFile(filePath);
   }
 
   async listFiles(id: string, prefix = ""): Promise<string[]> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     return agent.sandbox.listFiles(prefix);
   }
 
   async deleteFile(id: string, filePath: string): Promise<void> {
-    const agent = this.require(id);
+    const agent = await this.requireAgent(id);
     await agent.sandbox.deleteFile(filePath);
   }
 }
