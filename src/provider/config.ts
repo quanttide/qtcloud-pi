@@ -1,6 +1,14 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
+export interface DbConfig {
+  host: string;
+  port: number;
+  name: string;
+  user: string;
+  password?: string;
+}
+
 export interface AppConfig {
   port: number;
   e2bApiKey?: string;
@@ -19,6 +27,8 @@ export interface AppConfig {
   piCodingAgentVersion: string;
   healthTimeoutMs: number;
   dataRoot: string;
+  db?: DbConfig;
+  databaseUrl?: string;
 }
 
 function positiveInt(value: string | undefined, fallback: number, name: string): number {
@@ -49,5 +59,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     piCodingAgentVersion: env.PI_CODING_AGENT_VERSION ?? "1.10.0",
     healthTimeoutMs: positiveInt(env.PI_HEALTH_TIMEOUT_MS, 30000, "PI_HEALTH_TIMEOUT_MS"),
     dataRoot: env.PI_DATA_ROOT || env.QTCLOUD_PI_DATA_ROOT || path.join(os.tmpdir(), "qtcloud-pi"),
+    db: {
+      host: env.QTCLOUD_PI_DB_HOST ?? "127.0.0.1",
+      port: positiveInt(env.QTCLOUD_PI_DB_PORT, 5432, "QTCLOUD_PI_DB_PORT"),
+      name: env.QTCLOUD_PI_DB_NAME ?? "qtcloud_pi",
+      user: env.QTCLOUD_PI_DB_USER ?? "qtcloud_pi",
+      password: env.QTCLOUD_PI_DB_PASSWORD,
+    },
+    databaseUrl: env.QTCLOUD_PI_DATABASE_URL,
   };
 }
