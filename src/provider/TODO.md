@@ -4,30 +4,35 @@
 
 > 版本线：`0.1.2-alpha.1`（E2B 阶段）已发布，是本线基线；下列存储重构任务对应待发布的 `0.1.2-alpha.2` 起。版本号与 tag 由负责人在发版轮确认，规划阶段不改 `package.json` 版本号、不打 tag。
 
-## alpha.2 — 存储底座、镜像本地化与执行层替换
+## alpha.2 — 存储底座、镜像本地化与执行层替换（代码已完成，本地提交；未发版/未 apply）
+
+> 落地提交：`4744c9e`（Terraform 存储底座 + DDL + CI 接线）、`7703ba9`（镜像预装）、`9096c5e`（LocalExecution 原语）、`7bad255`（运行时本地化接线）。验收：`terraform fmt/validate` 通过；DDL 在 PostgreSQL 16 实跑两遍幂等；镜像内 `pi-remote 0.5.0` `/v1/health` 真实冒烟通过；`npm run typecheck && npm test` 19/19、`npm run build` 通过。生产 `terraform apply` 与 tag 发布仍待负责人。
 
 ### Terraform 存储资源（`manifests/terraform/`）
 
-- [ ] 新增 `nas-pi.tf`：`alicloud_nas_file_system`（NFS / Performance，`prevent_destroy`，tags project/environment/service=qtcloud-pi）、Vpc Access Group + 规则（源 `10.0.0.0/16`、RDWR、no_squash）、主交换机 `alicloud_nas_mount_target`（与 `fc.tf` 的 vSwitch 一致）；输出 `nas_mount_domain`。照 `qtcloud-gitea/manifests/terraform/nas-gitea.tf` 抄结构，不照抄命名。
-  - 验收：`terraform init -backend-config=...` 后 `terraform validate` 通过；`terraform plan` 只新增 NAS 相关资源，不替换现有 FC 函数与触发器。
-- [ ] 新增 `rds.tf`：`data.terraform_remote_state.platform` 取 `rds_instance_id`；建 `alicloud_db_database(qtcloud_pi, UTF8, prevent_destroy)`、`alicloud_db_account(qtcloud_pi)` + DBOwner 授权（PostgreSQL 仅 DBOwner）。照 `qtcloud-gitea/.../rds.tf`。
-  - 验收：plan 显示在共享实例上新建 1 库 1 账号，不新建 RDS 实例；账号密码走 `var.db_password`（sensitive）。
-- [ ] 新增 `oss.tf`：私有桶 `qtcloud-pi-data`（Standard、版本控制、SSE-OSS、`prevent_destroy`）+ FC 角色 RAM 策略，仅允许 `oss:GetObject/PutObject/DeleteObject/ListObjects/GetBucketInfo` 作用于该桶及 `exports/ artifacts/ backups/` 前缀。照 `qtcloud-gitea/.../oss.tf` 的策略形状。
-  - 验收：`terraform plan` 新增桶与策略；策略 Resource 不含 `*` 全桶写之外的无关授权。
-- [ ] 改 `fc.tf`：函数加 `nas_config`（`user_id/group_id` 用变量，建议 `1000`；`mount_points{ server_addr="<nas_mount_domain>:/", mount_dir="/mnt/qtcloud-pi" }`）；环境变量增 `PI_DATA_ROOT=/mnt/qtcloud-pi`、`QTCLOUD_PI_DB_*`（连接串/库/账号，密码敏感）、`QTCLOUD_PI_OSS_BUCKET=qtcloud-pi-data`；规格变量默认改 `2 vCPU / 4096 MB`、`timeout=1800`、`instance_concurrency=2`（最终以实测为准，先写变量默认值并在 README 标注「起步值」）。
-  - 验收：`terraform plan` 中 FC 为 in-place 更新（环境变量/规格/挂载），触发器与函数名不变；`disableURLInternet=true` 保持。
-- [ ] 新增 `migrations/001_init.sql`：`pi_sessions`、`session_events` 两表 + 索引（DDL 以 dev-guide §2.2 为基线），提供幂等 `create table if not exists`；写一个一次性迁移运行方式（FC 内 `psql` 或 provider 启动 migration，二选一，先在任务结论里报选型）。
-  - 验收：在空库执行成功；重复执行不报错、不重复建表。
+- [x] 新增 `nas-pi.tf`：`alicloud_nas_file_system`（NFS / Performance，`prevent_destroy`，tags project/environment/service=qtcloud-pi）、Vpc Access Group + 规则（源 `10.0.0.0/16`、RDWR、no_squash）、主交换机 `alicloud_nas_mount_target`（与 `fc.tf` 的 vSwitch 一致，用 `local.platform.vswitch_id`，非 PrivateLink 的 `vswitch_id_h`）；output `pi_nas_file_system_id` 留本文件，`pi_nas_mount_domain` 统一放 `outputs.tf`（避免重名）。照 `qtcloud-gitea/.../nas-gitea.tf` 结构，不照抄命名。
+  - 验收：`terraform validate` 通过；`terraform plan` 待有 OSS state 凭证的 CI/负责人环境执行（本地 shell OSS 凭证 invalid，未跑 plan；未 apply）。
+- [x] 新增 `rds.tf`：`data.terraform_remote_state.platform` 取 `rds_instance_id`；建 `alicloud_db_database(qtcloud_pi, UTF8, prevent_destroy)`、`alicloud_db_account(qtcloud_pi)` + DBOwner 授权（PostgreSQL 仅 DBOwner）。
+  - 验收：`terraform validate` 通过；真实建库待 apply；账号密码走 `var.db_password`（sensitive、无 default）。
+- [x] 新增 `oss.tf`：私有桶 `qtcloud-pi-data`（Standard、版本控制、SSE-OSS、`prevent_destroy`）+ FC 角色 RAM 策略，仅允许 `oss:GetObject/PutObject/DeleteObject/ListObjects/GetBucketInfo/AbortMultipartUpload/ListParts` 作用于该桶及桶内对象。
+  - 验收：`terraform validate` 通过；策略 Resource 限定本桶与 `/*`。
+- [x] 改 `fc.tf`：函数加 `nas_config`（`user_id/group_id=1000`；`mount_points{ server_addr="<nas_mount_domain>:/", mount_dir="/mnt/qtcloud-pi" }`）；环境变量增 `PI_DATA_ROOT=/mnt/qtcloud-pi`、`QTCLOUD_PI_DB_HOST/PORT/NAME/USER/PASSWORD`、`QTCLOUD_PI_OSS_BUCKET=qtcloud-pi-data`；规格默认改 `2 vCPU / 4096 MB`、`timeout=1800`、`instance_concurrency=2`（起步值，待实测调）。
+  - 验收：`terraform validate` 通过；`disableURLInternet=true` 与函数名/触发器未改；真实 in-place plan 待 CI。
+- [x] 新增 `src/provider/migrations/001_init.sql`：`pi_sessions`、`session_events` 两表 + 两条索引，全部 `create ... if not exists`。
+  - 验收：已用临时 `postgres:16-alpine` 实跑首遍建表、二遍幂等（NOTICE already exists）。**迁移执行机制未定**：alpha.3 接 provider 启动迁移（RDS 台账同一单），CI 不放假的迁移步骤。
 
 ### 镜像与运行时本地化
 
-- [ ] 改 `Dockerfile`：构建期安装 Node 22（若基础镜像不满足）并 `npm install -g @earendil-works/pi-coding-agent@<锁定版> @k3_2o/pi-remote@0.5.0`（版本与 `config.ts` 默认对齐），不再依赖容器启动时 `/tmp` 下载。
-  - 验收：`docker build` 成功；镜像内 `node -v` 主版本 ≥22、`pi --version` 与 pi-remote CLI 存在；断网启动容器（除模型 API 外）不触发 Node/npm 下载。
-- [ ] 改 `pi-server.ts`/`config.ts`：移除 `SETUP_SCRIPT` 运行时安装路径与 `PI_NODE_BIN_PATH` 依赖，改为直接用镜像内 `node`/`pi-remote`；保留 `PI_SERVER_CONFIG_PATH` 但 `piArgs` 去掉 `--no-session`（持久会话在 alpha.3 正式接目录，本步可先保留参数化开关 `PI_PERSIST_SESSION`，默认在 alpha.3 打开）。
-  - 验收：`npm run typecheck && npm run build` 通过；本地起容器 `/health` 200，日志无 setup 下载。
-- [ ] 本地闸门：`npm ci && npm run typecheck && npm test && npm run build` 全绿；`terraform fmt -check -recursive && terraform validate`。
+- [x] 改 `Dockerfile`：运行阶段改 `node:22-bookworm-slim`（glibc），装 `bash/curl/ca-certificates/git`，`npm install -g @earendil-works/pi-coding-agent@1.10.0 @k3_2o/pi-remote@0.5.0`（与 `config.ts` 默认对齐），`chown -R node:node /app`，`USER node`（uid=1000 对齐 NAS）。
+  - 验收：`docker build` 成功；容器内 `node v22.24.0`、`pi --version=1.10.0`、`pi-remote` 0.5.0 在 PATH、`id -u=1000`；`pi-remote start --host 127.0.0.1` 后 `/v1/health` 真实返回 `{"status":"ok"}`。
+- [x] 改 `pi-server.ts`/`config.ts`/`agent-manager.ts`：删除运行时 setup 脚本与 `PI_NODE_BIN_PATH` 下载路径，`setup()` 只校验 PATH 中 `pi-remote`/`pi` 并写 `agentDir/pi-server.json`；`start()` 直接跑全局 `pi-remote start --port <分配端口> --host 127.0.0.1 --config ...`，注入 `PI_CODING_AGENT_DIR`/`HOME`/`DEEPSEEK_*`/`GITEA_*`；`baseUrl=http://127.0.0.1:<port>`；端口在 200 窗口内进程内分配并在删除/失败时释放。
+  - **偏差（按计划后置）**：本单**保留 `--no-session`**，Pi 会话 JSONL 持久化与去 `--no-session` 在 alpha.3 随 `PI_CODING_AGENT_DIR` 落 NAS 一起开；当前 `PI_CODING_AGENT_DIR` 已按每会话 `dataRoot/sessions/<id>/agent` 注入，alpha.3 只需切 `dataRoot` 默认到 `/mnt/qtcloud-pi` 并去 flag。
+  - `E2B_API_KEY` 改为可选，缺 key 服务正常启动（冒烟 `/health` 200）；E2B 生产引用清零（`sandbox.ts` 仅留作 alpha.1 回退参考，e2b 包暂不卸载）。
+  - 健壮性补修：`chat()` 上游失败时 `sandbox.kill()` 并释放端口后转 404，避免孤儿 pi-remote 进程；回归断言已加。
+- [x] 本地闸门：`npm run typecheck` 退出 0、`npm test` 19/19、`npm run build` 成功、`terraform fmt -check -recursive` 退出 0、`terraform validate` Success。
+- [x] CI 接线（复核时补，提交 `4744c9e`）：`.github/workflows/deploy.yml` 增 `TF_VAR_db_password=${{ secrets.DB_PASSWORD }}`、RDS 唤醒步骤、terraform 1.15.8、plan/apply 去掉旧 `-target` 限制改为全量（否则新 NAS/RDS/OSS 不会被创建）；密钥头注释列出 `DB_PASSWORD` 等所需 secrets。
 
-**alpha.2 迭代上限**：最多修 5 轮；Terraform 涉及生产 apply 不在任务内自动执行——任务单只到 `plan`/`validate` 与本地镜像构建，apply 由负责人确认后走部署流水线或手动执行。
+**alpha.2 迭代说明**：Terraform 生产 apply 不在自动范围；本地无 OSS state 凭证，真实 `terraform plan` 与首版 tag 部署需负责人在配好 `DB_PASSWORD` secret 与阿里云凭证的环境确认。
 
 ## alpha.3 — piSession 台账、执行层本地化与持久会话
 
