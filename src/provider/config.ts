@@ -1,6 +1,9 @@
+import * as os from "node:os";
+import * as path from "node:path";
+
 export interface AppConfig {
   port: number;
-  e2bApiKey: string;
+  e2bApiKey?: string;
   e2bApiUrl: string;
   e2bDomain: string;
   template: string;
@@ -15,6 +18,7 @@ export interface AppConfig {
   piRemoteVersion: string;
   piCodingAgentVersion: string;
   healthTimeoutMs: number;
+  dataRoot: string;
 }
 
 function positiveInt(value: string | undefined, fallback: number, name: string): number {
@@ -27,13 +31,9 @@ function positiveInt(value: string | undefined, fallback: number, name: string):
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const e2bApiKey = env.E2B_API_KEY;
-  if (!e2bApiKey) {
-    throw new Error("E2B_API_KEY is required");
-  }
   return {
     port: positiveInt(env.PORT, 3000, "PORT"),
-    e2bApiKey,
+    e2bApiKey: env.E2B_API_KEY,
     e2bApiUrl: env.E2B_API_URL ?? "https://api.cn-hangzhou.sandbox.aliyuncs.com",
     e2bDomain: env.E2B_DOMAIN ?? "cn-hangzhou.sandbox.aliyuncs.com",
     template: env.AGENT_TEMPLATE ?? "base",
@@ -48,5 +48,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     piRemoteVersion: env.PI_REMOTE_VERSION ?? "0.5.0",
     piCodingAgentVersion: env.PI_CODING_AGENT_VERSION ?? "1.10.0",
     healthTimeoutMs: positiveInt(env.PI_HEALTH_TIMEOUT_MS, 30000, "PI_HEALTH_TIMEOUT_MS"),
+    dataRoot: env.PI_DATA_ROOT || env.QTCLOUD_PI_DATA_ROOT || path.join(os.tmpdir(), "qtcloud-pi"),
   };
 }

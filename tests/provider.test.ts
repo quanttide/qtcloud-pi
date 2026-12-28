@@ -1,69 +1,82 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { AgentManager } from "../src/provider/agent-manager.js";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import test, { type TestContext } from "node:test";
+import { AgentManager, type SandboxHandleLike } from "../src/provider/agent-manager.js";
 import { createApp } from "../src/provider/app.js";
 import { loadConfig, type AppConfig } from "../src/provider/config.js";
-import type { SandboxFactory, SandboxHandle, CommandResult } from "../src/provider/sandbox.js";
+import { LocalExecution } from "../src/provider/local-exec.js";
+import type { CommandResult, RunOptions } from "../src/provider/sandbox.js";
 
-const config: AppConfig = {
-  port: 3000,
-  e2bApiKey: "test-key",
-  e2bApiUrl: "https://api.example.com",
-  e2bDomain: "example.com",
-  template: "base",
-  sandboxTimeoutMs: 60000,
-  piPort: 8000,
-  piModel: "deepseek/deepseek-flash",
-  deepseekApiKey: "test-deepseek",
-  giteaBaseUrl: "https://gitea.example.com",
-  giteaToken: "test-gitea-token",
-  nodeVersion: "22.23.1",
-  nodeMirror: "https://npmmirror.com/mirrors/node",
-  piRemoteVersion: "0.5.0",
-  piCodingAgentVersion: "1.10.0",
-  healthTimeoutMs: 5000,
-};
+function makeConfig(dataRoot: string): AppConfig {
+  return {
+    port: 3000,
+    e2bApiKey: "test-key",
+    e2bApiUrl: "https://api.example.com",
+    e2bDomain: "example.com",
+    template: "base",
+    sandboxTimeoutMs: 60000,
+    piPort: 8000,
+    piModel: "deepseek/deepseek-flash",
+    deepseekApiKey: "test-deepseek",
+    giteaBaseUrl: "https://gitea.example.com",
+    giteaToken: "test-gitea-token",
+    nodeVersion: "22.23.1",
+    nodeMirror: "https://npmmirror.com/mirrors/node",
+    piRemoteVersion: "0.5.0",
+    piCodingAgentVersion: "1.10.0",
+    healthTimeoutMs: 5000,
+    dataRoot,
+  };
+}
 
-class FakeSandbox implements SandboxHandle {
-  readonly id = "sandbox-1";
+async function createDataRoot(t: TestContext): Promise<string> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qtcloud-pi-test-"));
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+class FakeExecution implements SandboxHandleLike {
   killed = false;
-  commands: string[] = [];
+  commands: Array<{ command: string; options?: RunOptions }> = [];
   backgroundCommands: Array<{ command: string; envs?: Record<string, string> }> = [];
   files = new Map<string, string>();
 
-  async run(command: string): Promise<CommandResult> {
-    this.commands.push(command);
-    if (command.includes("curl")) {
-      return { stdout: '{"status":"ok"}', stderr: "", exitCode: 0 };
-    }
-    if (command.includes("find ")) {
-      const prefix = "/tmp/qtcloud-workspace/";
-      const files = [...this.files.keys()]
-        .filter((key) => key.startsWith(prefix))
-        .map((key) => key.slice(prefix.length))
-        .sort();
-      return { stdout: files.join("\n"), stderr: "", exitCode: 0 };
-    }
+  constructor(readonly id: string) {}
+
+  async run(command: string, options?: RunOptions): Promise<CommandResult> {
+    this.commands.push({ command, options });
     return { stdout: "", stderr: "", exitCode: 0 };
   }
 
-  async runBackground(command: string, options?: { envs?: Record<string, string> }): Promise<void> {
+  async runBackground(command: string, options?: RunOptions): Promise<void> {
     this.backgroundCommands.push({ command, envs: options?.envs });
   }
 
-  async writeFile(path: string, content: string): Promise<void> {
-    this.files.set(path, content);
+  async writeFile(filePath: string, content: string): Promise<void> {
+    this.files.set(filePath, content);
   }
 
-  async readFile(path: string): Promise<string> {
-    const existing = this.files.get(path);
-    if (existing !== undefined) return existing;
-    if (path === "/tmp/qtcloud-pi-node-bin") return "/tmp/node/bin/node\n";
-    return "";
+  async readFile(filePath: string): Promise<string> {
+    return this.files.get(filePath) ?? "";
   }
 
-  getHost(port: number): string {
-    return `${port}-${this.id}.example.com`;
+  async listFiles(prefix = ""): Promise<string[]> {
+    const stripped = prefix.replace(/\/+$/, "");
+    return [...this.files.keys()]
+      .filter((key) => stripped === "" || key.startsWith(`${stripped}/`))
+      .sort();
+  }
+
+  async deleteFile(filePath: string): Promise<void> {
+    this.files.delete(filePath);
+  }
+
+  getHost(_port: number): string {
+    return "127.0.0.1";
   }
 
   async kill(): Promise<void> {
@@ -71,16 +84,28 @@ class FakeSandbox implements SandboxHandle {
   }
 }
 
-function sandboxNotFound(id: string): Error {
-  const error = new Error(`Sandbox ${id} not found`) as Error & { statusCode?: number };
-  error.name = "SandboxNotFoundError";
-  error.statusCode = 404;
-  return error;
-}
+class FileExecution extends LocalExecution {
+  killed = false;
+  runCommands: string[] = [];
 
-const missingSandboxConnector = async (id: string): Promise<SandboxHandle> => {
-  throw sandboxNotFound(id);
-};
+  constructor(id: string, workspaceRoot: string) {
+    super({ id, workspaceRoot });
+  }
+
+  override async run(command: string, _options?: RunOptions): Promise<CommandResult> {
+    this.runCommands.push(command);
+    return { stdout: "", stderr: "", exitCode: 0 };
+  }
+
+  override async runBackground(_command: string, _options?: RunOptions): Promise<void> {
+    return undefined;
+  }
+
+  override async kill(): Promise<void> {
+    this.killed = true;
+    await super.kill();
+  }
+}
 
 interface FetchCall {
   url: string;
@@ -92,7 +117,7 @@ function createFakeFetch(calls: FetchCall[]): typeof fetch {
     const url = String(input);
     calls.push({ url, init });
     if (url.endsWith("/v1/sessions")) {
-      return new Response(JSON.stringify({ sessionId: "sandbox-1" }), {
+      return new Response(JSON.stringify({ sessionId: "agent-1" }), {
         status: 201,
         headers: { "content-type": "application/json" },
       });
@@ -103,7 +128,7 @@ function createFakeFetch(calls: FetchCall[]): typeof fetch {
         start(controller) {
           controller.enqueue(encoder.encode('event: token\ndata: {"text":"已"}\n\n'));
           controller.enqueue(encoder.encode('event: token\ndata: {"text":"记住"}\n\n'));
-          controller.enqueue(encoder.encode('event: done\ndata: {"sessionId":"sandbox-1"}\n\n'));
+          controller.enqueue(encoder.encode('event: done\ndata: {"sessionId":"agent-1"}\n\n'));
           controller.close();
         },
       });
@@ -116,73 +141,95 @@ function createFakeFetch(calls: FetchCall[]): typeof fetch {
   }) as typeof fetch;
 }
 
-test("create bootstraps sandbox, starts pi server and creates session", async () => {
-  const sandbox = new FakeSandbox();
+test("create bootstraps local agent dirs, starts global pi-remote on 127.0.0.1 and creates session", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const config = makeConfig(dataRoot);
+  const exec = new FakeExecution("agent-1");
   const calls: FetchCall[] = [];
-  let receivedTemplate = "";
-  const sandboxFactory: SandboxFactory = async (options) => {
-    receivedTemplate = options.template;
-    return sandbox;
-  };
+  let received: { id: string; workspaceRoot: string } | undefined;
   const manager = new AgentManager(config, {
-    sandboxFactory,
-    sandboxConnector: missingSandboxConnector,
+    createId: () => "agent-1",
+    executionFactory: (options) => {
+      received = options;
+      return exec;
+    },
     fetchImpl: createFakeFetch(calls),
     sleep: async () => undefined,
   });
 
   const result = await manager.create();
 
-  assert.deepEqual(result, { id: "sandbox-1" });
-  assert.equal(receivedTemplate, "base");
-  assert.equal(sandbox.killed, false);
-  assert.equal(sandbox.backgroundCommands.length, 1);
-  assert.match(sandbox.backgroundCommands[0].command, /cd '\/tmp\/qtcloud-workspace' && .*pi-remote\/dist\/cli\.js start/);
-  assert.equal(
-    sandbox.backgroundCommands[0].envs?.PI_SERVER_PI_COMMAND,
-    "/tmp/qtcloud-pi-pi",
+  const workspaceRoot = path.join(dataRoot, "sessions", "agent-1", "workspace");
+  const agentDir = path.join(dataRoot, "sessions", "agent-1", "agent");
+  assert.deepEqual(result, { id: "agent-1" });
+  assert.deepEqual(received, { id: "agent-1", workspaceRoot });
+  assert.equal(exec.killed, false);
+  assert.equal((await fs.stat(workspaceRoot)).isDirectory(), true);
+  assert.equal((await fs.stat(agentDir)).isDirectory(), true);
+
+  assert.equal(exec.backgroundCommands.length, 1);
+  const background = exec.backgroundCommands[0];
+  assert.match(background.command, /^pi-remote start --port 8000 --host 127\.0\.0\.1 /);
+  assert.ok(background.command.includes(path.join(agentDir, "pi-server.json")));
+  assert.ok(background.command.includes(path.join(agentDir, "pi-remote.log")));
+  assert.equal(background.envs?.PI_CODING_AGENT_DIR, agentDir);
+  assert.equal(background.envs?.DEEPSEEK_API_KEY, "test-deepseek");
+  assert.equal(background.envs?.GITEA_BASE_URL, "https://gitea.example.com");
+  assert.equal(background.envs?.GITEA_TOKEN, "test-gitea-token");
+  if (process.env.HOME) {
+    assert.equal(background.envs?.HOME, process.env.HOME);
+  }
+  assert.equal(background.envs?.PI_SERVER_PI_COMMAND, undefined);
+
+  const configCommand = exec.commands.find((entry) =>
+    entry.command.includes(path.join(agentDir, "pi-server.json")),
   );
-  assert.equal(sandbox.backgroundCommands[0].envs?.DEEPSEEK_API_KEY, "test-deepseek");
-  assert.equal(sandbox.backgroundCommands[0].envs?.GITEA_BASE_URL, "https://gitea.example.com");
-  assert.equal(sandbox.backgroundCommands[0].envs?.GITEA_TOKEN, "test-gitea-token");
-  const serverConfig = sandbox.files.get("/tmp/qtcloud-pi-pi-server.json");
-  assert.ok(serverConfig);
-  assert.deepEqual(JSON.parse(serverConfig), {
-    piArgs: ["--mode", "rpc", "--no-session", "--model", "deepseek/deepseek-flash"],
-  });
+  assert.ok(configCommand);
+  assert.match(configCommand.command, /--mode.*rpc.*--no-session.*--model.*deepseek\/deepseek-flash/);
+  assert.equal(
+    exec.commands.some((entry) => entry.command.includes("qtcloud-pi-setup")),
+    false,
+  );
+  assert.equal(
+    exec.commands.some((entry) => entry.command.includes("qtcloud-workspace")),
+    false,
+  );
+
   const sessionCall = calls.find((call) => call.url.endsWith("/v1/sessions"));
   assert.ok(sessionCall);
-  assert.equal(sessionCall.url, "https://8000-sandbox-1.example.com/v1/sessions");
-  assert.equal(sessionCall.init?.body, JSON.stringify({ sessionId: "sandbox-1" }));
+  assert.equal(sessionCall.url, "http://127.0.0.1:8000/v1/sessions");
+  assert.equal(sessionCall.init?.body, JSON.stringify({ sessionId: "agent-1" }));
 });
 
-test("create kills sandbox when setup fails", async () => {
-  const sandbox = new FakeSandbox();
-  sandbox.run = async (command: string) => {
-    sandbox.commands.push(command);
-    if (command.includes("qtcloud-pi-setup")) {
-      return { stdout: "", stderr: "setup failed", exitCode: 1 };
+test("create kills execution when runtime check fails", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const exec = new FakeExecution("agent-1");
+  exec.run = async (command: string, options?: RunOptions) => {
+    exec.commands.push({ command, options });
+    if (command.includes("command -v")) {
+      return { stdout: "", stderr: "pi-remote not found", exitCode: 1 };
     }
     return { stdout: "", stderr: "", exitCode: 0 };
   };
-  const manager = new AgentManager(config, {
-    sandboxFactory: async () => sandbox,
-    sandboxConnector: missingSandboxConnector,
+  const manager = new AgentManager(makeConfig(dataRoot), {
+    createId: () => "agent-1",
+    executionFactory: () => exec,
     fetchImpl: createFakeFetch([]),
     sleep: async () => undefined,
   });
 
-  await assert.rejects(() => manager.create(), /Pi runtime setup failed/);
-  assert.equal(sandbox.killed, true);
-  assert.equal(manager.has("sandbox-1"), false);
+  await assert.rejects(() => manager.create(), /Pi runtime is not installed/);
+  assert.equal(exec.killed, true);
+  assert.equal(manager.has("agent-1"), false);
 });
 
-test("routes expose create, stream messages and delete", async () => {
-  const sandbox = new FakeSandbox();
+test("routes expose create, stream messages and delete", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const exec = new FakeExecution("agent-1");
   const calls: FetchCall[] = [];
-  const manager = new AgentManager(config, {
-    sandboxFactory: async () => sandbox,
-    sandboxConnector: missingSandboxConnector,
+  const manager = new AgentManager(makeConfig(dataRoot), {
+    createId: () => "agent-1",
+    executionFactory: () => exec,
     fetchImpl: createFakeFetch(calls),
     sleep: async () => undefined,
   });
@@ -194,9 +241,9 @@ test("routes expose create, stream messages and delete", async () => {
 
   const createResponse = await app.request("/agents", { method: "POST" });
   assert.equal(createResponse.status, 201);
-  assert.deepEqual(await createResponse.json(), { id: "sandbox-1" });
+  assert.deepEqual(await createResponse.json(), { id: "agent-1" });
 
-  const messageResponse = await app.request("/agents/sandbox-1/messages", {
+  const messageResponse = await app.request("/agents/agent-1/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message: "请记住 42" }),
@@ -208,13 +255,13 @@ test("routes expose create, stream messages and delete", async () => {
   assert.match(sse, /event: done/);
   const chatCall = calls.find((call) => call.url.endsWith("/v1/chat"));
   assert.ok(chatCall);
-  assert.equal(chatCall.url, "https://8000-sandbox-1.example.com/v1/chat");
+  assert.equal(chatCall.url, "http://127.0.0.1:8000/v1/chat");
   assert.deepEqual(JSON.parse(String(chatCall.init?.body)), {
-    sessionId: "sandbox-1",
+    sessionId: "agent-1",
     message: "请记住 42",
   });
 
-  const missingMessageResponse = await app.request("/agents/sandbox-1/messages", {
+  const missingMessageResponse = await app.request("/agents/agent-1/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({}),
@@ -228,105 +275,125 @@ test("routes expose create, stream messages and delete", async () => {
   });
   assert.equal(unknownAgentResponse.status, 404);
 
-  const deleteResponse = await app.request("/agents/sandbox-1", { method: "DELETE" });
+  const deleteResponse = await app.request("/agents/agent-1", { method: "DELETE" });
   assert.equal(deleteResponse.status, 204);
-  assert.equal(sandbox.killed, true);
+  assert.equal(exec.killed, true);
 
-  const afterDeleteResponse = await app.request("/agents/sandbox-1/messages", {
+  const afterDeleteMessage = await app.request("/agents/agent-1/messages", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ message: "hi" }),
   });
-  assert.equal(afterDeleteResponse.status, 404);
+  assert.equal(afterDeleteMessage.status, 404);
+
+  const afterDeleteFiles = await app.request("/agents/agent-1/files?path=docs/notes.md");
+  assert.equal(afterDeleteFiles.status, 404);
 });
 
-test("routes read, write and delete workspace files", async () => {
-  const sandbox = new FakeSandbox();
+test("allocates distinct Pi ports across agents in one process", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const execs: FakeExecution[] = [];
   const calls: FetchCall[] = [];
-  const manager = new AgentManager(config, {
-    sandboxFactory: async () => sandbox,
-    sandboxConnector: missingSandboxConnector,
+  let index = 0;
+  const manager = new AgentManager(makeConfig(dataRoot), {
+    createId: () => `agent-${index + 1}`,
+    executionFactory: (options) => {
+      index += 1;
+      const exec = new FakeExecution(options.id);
+      execs.push(exec);
+      return exec;
+    },
     fetchImpl: createFakeFetch(calls),
+    sleep: async () => undefined,
+  });
+
+  const first = await manager.create();
+  const second = await manager.create();
+
+  assert.deepEqual(first, { id: "agent-1" });
+  assert.deepEqual(second, { id: "agent-2" });
+  assert.match(execs[0].backgroundCommands[0].command, /--port 8000 --host 127\.0\.0\.1/);
+  assert.match(execs[1].backgroundCommands[0].command, /--port 8001 --host 127\.0\.0\.1/);
+  const sessionCalls = calls.filter((call) => call.url.endsWith("/v1/sessions"));
+  assert.deepEqual(
+    sessionCalls.map((call) => call.url),
+    ["http://127.0.0.1:8000/v1/sessions", "http://127.0.0.1:8001/v1/sessions"],
+  );
+});
+
+test("routes read, write, list and delete workspace files on real LocalExecution", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const execs: FileExecution[] = [];
+  const manager = new AgentManager(makeConfig(dataRoot), {
+    createId: () => "agent-1",
+    executionFactory: (options) => {
+      const exec = new FileExecution(options.id, options.workspaceRoot);
+      execs.push(exec);
+      return exec;
+    },
+    fetchImpl: createFakeFetch([]),
     sleep: async () => undefined,
   });
   const app = createApp(manager);
   const created = await app.request("/agents", { method: "POST" });
   assert.equal(created.status, 201);
 
-  const putFile = await app.request("/agents/sandbox-1/files", {
+  const putFile = await app.request("/agents/agent-1/files", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ path: "docs/notes.md", content: "hello" }),
   });
   assert.equal(putFile.status, 204);
-  assert.equal(sandbox.files.get("/tmp/qtcloud-workspace/docs/notes.md"), "hello");
-  assert.ok(sandbox.commands.some((command) => command.includes("mkdir -p '/tmp/qtcloud-workspace/docs'")));
+  const absolute = path.join(dataRoot, "sessions", "agent-1", "workspace", "docs", "notes.md");
+  assert.equal(await fs.readFile(absolute, "utf8"), "hello");
 
-  const getFile = await app.request("/agents/sandbox-1/files?path=docs/notes.md");
+  const putOther = await app.request("/agents/agent-1/files", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "z.txt", content: "z" }),
+  });
+  assert.equal(putOther.status, 204);
+
+  const getFile = await app.request("/agents/agent-1/files?path=docs/notes.md");
   assert.equal(getFile.status, 200);
   assert.deepEqual(await getFile.json(), { path: "docs/notes.md", content: "hello" });
 
-  const listFiles = await app.request("/agents/sandbox-1/files/list");
+  const listFiles = await app.request("/agents/agent-1/files/list");
   assert.equal(listFiles.status, 200);
-  assert.deepEqual(await listFiles.json(), { files: ["docs/notes.md"] });
+  assert.deepEqual(await listFiles.json(), { files: ["docs/notes.md", "z.txt"] });
 
-  const listPrefixed = await app.request("/agents/sandbox-1/files/list?prefix=docs/");
+  const listPrefixed = await app.request("/agents/agent-1/files/list?prefix=docs/");
   assert.equal(listPrefixed.status, 200);
   assert.deepEqual(await listPrefixed.json(), { files: ["docs/notes.md"] });
 
-  const traversal = await app.request("/agents/sandbox-1/files", {
+  const traversal = await app.request("/agents/agent-1/files", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ path: "../escape.txt", content: "no" }),
   });
   assert.equal(traversal.status, 400);
 
-  const missingPath = await app.request("/agents/sandbox-1/files");
+  const missingPath = await app.request("/agents/agent-1/files");
   assert.equal(missingPath.status, 400);
 
-  const removeFile = await app.request("/agents/sandbox-1/files?path=docs/notes.md", {
+  const removeFile = await app.request("/agents/agent-1/files?path=docs/notes.md", {
     method: "DELETE",
   });
   assert.equal(removeFile.status, 204);
-  assert.ok(sandbox.commands.some((command) => command.includes("rm -f '/tmp/qtcloud-workspace/docs/notes.md'")));
+  assert.equal(await fs.stat(absolute).catch(() => null), null);
+
+  const removeAgain = await app.request("/agents/agent-1/files?path=docs/notes.md", {
+    method: "DELETE",
+  });
+  assert.equal(removeAgain.status, 204);
 
   const unknownAgent = await app.request("/agents/missing/files?path=docs/notes.md");
   assert.equal(unknownAgent.status, 404);
 });
 
-
-test("reconnects to an existing sandbox when cache is empty", async () => {
-  const sandbox = new FakeSandbox();
-  const calls: FetchCall[] = [];
-  let connectedID = "";
-  const manager = new AgentManager(config, {
-    sandboxConnector: async (id) => {
-      connectedID = id;
-      return sandbox;
-    },
-    fetchImpl: createFakeFetch(calls),
-    sleep: async () => undefined,
-  });
-
-  const response = await manager.chat("sandbox-1", "继续聊");
-  assert.equal(response.status, 200);
-  assert.equal(connectedID, "sandbox-1");
-  assert.equal(sandbox.backgroundCommands.length, 0);
-  assert.equal(sandbox.commands.some((command) => command.includes("qtcloud-pi-setup")), false);
-  const chatCall = calls.find((call) => call.url.endsWith("/v1/chat"));
-  assert.ok(chatCall);
-  assert.deepEqual(JSON.parse(String(chatCall.init?.body)), {
-    sessionId: "sandbox-1",
-    message: "继续聊",
-  });
-});
-
-test("maps missing sandbox connector errors to 404", async () => {
-  const manager = new AgentManager(config, {
-    sandboxConnector: missingSandboxConnector,
-    fetchImpl: createFakeFetch([]),
-    sleep: async () => undefined,
-  });
+test("missing local agent maps to 404 without remote reconnect", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const manager = new AgentManager(makeConfig(dataRoot));
   const app = createApp(manager);
 
   const messageResponse = await app.request("/agents/missing/messages", {
@@ -343,12 +410,56 @@ test("maps missing sandbox connector errors to 404", async () => {
   assert.equal(deleteResponse.status, 404);
 });
 
-test("loadConfig reads Gitea integration settings", () => {
+test("chat upstream failure drops the local agent so callers get 404", async (t) => {
+  const dataRoot = await createDataRoot(t);
+  const exec = new FakeExecution("agent-1");
+  const failingFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.endsWith("/v1/sessions")) {
+      return new Response(JSON.stringify({ sessionId: "agent-1" }), {
+        status: 201,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error("connection refused");
+  }) as typeof fetch;
+  const manager = new AgentManager(makeConfig(dataRoot), {
+    createId: () => "agent-1",
+    executionFactory: () => exec,
+    fetchImpl: failingFetch,
+    sleep: async () => undefined,
+  });
+  const app = createApp(manager);
+  assert.equal((await app.request("/agents", { method: "POST" })).status, 201);
+
+  const response = await app.request("/agents/agent-1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ message: "hi" }),
+  });
+  assert.equal(response.status, 404);
+  assert.equal(manager.has("agent-1"), false);
+  assert.equal(exec.killed, true, "chat 上游失败必须停掉本地 pi-remote 进程，避免孤儿进程");
+});
+
+test("loadConfig reads Gitea settings, allows missing E2B key and defaults dataRoot", () => {
   const cfg = loadConfig({
-    E2B_API_KEY: "test-key",
     GITEA_BASE_URL: "https://gitea.example.com",
     GITEA_TOKEN: "test-gitea-token",
   });
   assert.equal(cfg.giteaBaseUrl, "https://gitea.example.com");
   assert.equal(cfg.giteaToken, "test-gitea-token");
+  assert.equal(cfg.e2bApiKey, undefined);
+  assert.equal(cfg.dataRoot, path.join(os.tmpdir(), "qtcloud-pi"));
+});
+
+test("loadConfig prefers PI_DATA_ROOT over QTCLOUD_PI_DATA_ROOT", () => {
+  const fromQtcloud = loadConfig({ QTCLOUD_PI_DATA_ROOT: "/data/qtcloud" });
+  assert.equal(fromQtcloud.dataRoot, "/data/qtcloud");
+
+  const fromPi = loadConfig({
+    PI_DATA_ROOT: "/mnt/qtcloud-pi",
+    QTCLOUD_PI_DATA_ROOT: "/data/qtcloud",
+  });
+  assert.equal(fromPi.dataRoot, "/mnt/qtcloud-pi");
 });

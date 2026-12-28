@@ -1,3 +1,4 @@
+// E2B 远程执行仅作 0.1.2-alpha.1 回退参考，alpha.2 起生产用 local-exec。
 import { Sandbox, SandboxNotFoundError } from "e2b";
 
 export interface CommandResult {

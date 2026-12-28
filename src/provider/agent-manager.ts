@@ -1,22 +1,25 @@
-import { posix } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { AppConfig } from "./config.js";
+import { LocalExecution } from "./local-exec.js";
 import { PiServer } from "./pi-server.js";
-import {
-  connectE2bSandbox,
-  createE2bSandbox,
-  isSandboxNotFoundError,
-  normalizeWorkspacePath,
-  shellQuote,
-  WORKSPACE_ROOT,
-  type SandboxConnector,
-  type SandboxFactory,
-  type SandboxHandle,
-} from "./sandbox.js";
+import type { SandboxHandle } from "./sandbox.js";
+
+export interface SandboxHandleLike extends SandboxHandle {
+  listFiles(prefix?: string): Promise<string[]>;
+  deleteFile(path: string): Promise<void>;
+}
+
+export type ExecutionFactory = (options: {
+  id: string;
+  workspaceRoot: string;
+}) => SandboxHandleLike;
 
 export interface AgentRecord {
   id: string;
   sessionId: string;
-  sandbox: SandboxHandle;
+  sandbox: SandboxHandleLike;
   pi: PiServer;
 }
 
@@ -28,60 +31,74 @@ export class AgentNotFoundError extends Error {
 }
 
 export interface AgentManagerDeps {
-  sandboxFactory?: SandboxFactory;
-  sandboxConnector?: SandboxConnector;
+  executionFactory?: ExecutionFactory;
+  createId?: () => string;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
 
+const PORT_WINDOW = 200;
+
 export class AgentManager {
   private readonly agents = new Map<string, AgentRecord>();
-  private readonly pending = new Map<string, Promise<AgentRecord>>();
-  private readonly sandboxFactory: SandboxFactory;
-  private readonly sandboxConnector: SandboxConnector;
+  private readonly agentPorts = new Map<string, number>();
+  private readonly usedPorts = new Set<number>();
+  private readonly executionFactory: ExecutionFactory;
+  private readonly createId: () => string;
+  private nextPort: number;
 
   constructor(
     private readonly config: AppConfig,
     private readonly deps: AgentManagerDeps = {},
   ) {
-    this.sandboxFactory = deps.sandboxFactory ?? createE2bSandbox;
-    this.sandboxConnector = deps.sandboxConnector ?? connectE2bSandbox;
+    this.executionFactory =
+      deps.executionFactory ?? ((options) => new LocalExecution(options));
+    this.createId = deps.createId ?? (() => `pis-${randomUUID()}`);
+    this.nextPort = config.piPort;
   }
 
-  private connectionOptions() {
-    return {
-      apiKey: this.config.e2bApiKey,
-      apiUrl: this.config.e2bApiUrl,
-      domain: this.config.e2bDomain,
-    };
+  private allocatePort(): number {
+    for (let i = 0; i < PORT_WINDOW; i++) {
+      const offset = (this.nextPort - this.config.piPort + i) % PORT_WINDOW;
+      const candidate = this.config.piPort + offset;
+      if (this.usedPorts.has(candidate)) continue;
+      this.usedPorts.add(candidate);
+      this.nextPort = this.config.piPort + ((offset + 1) % PORT_WINDOW);
+      return candidate;
+    }
+    throw new Error("No available Pi server ports");
   }
 
   async create(): Promise<{ id: string }> {
-    const sandbox = await this.sandboxFactory({
-      ...this.connectionOptions(),
-      template: this.config.template,
-      timeoutMs: this.config.sandboxTimeoutMs,
-    });
+    const id = this.createId();
+    const workspaceRoot = join(this.config.dataRoot, "sessions", id, "workspace");
+    const agentDir = join(this.config.dataRoot, "sessions", id, "agent");
+    const port = this.allocatePort();
+    let exec: SandboxHandleLike | undefined;
     try {
-      const pi = new PiServer(sandbox, this.config, {
+      await mkdir(workspaceRoot, { recursive: true });
+      await mkdir(agentDir, { recursive: true });
+      exec = this.executionFactory({ id, workspaceRoot });
+      const pi = new PiServer(exec, this.config, {
+        agentDir,
+        port,
         fetchImpl: this.deps.fetchImpl,
         sleep: this.deps.sleep,
         now: this.deps.now,
       });
       await pi.setup();
-      const workspace = await sandbox.run(`mkdir -p ${shellQuote(WORKSPACE_ROOT)}`);
-      if (workspace.exitCode !== 0) {
-        throw new Error(`Failed to prepare workspace directory: ${workspace.stderr || workspace.stdout}`);
-      }
       await pi.start();
       await pi.waitForHealth();
-      const sessionId = sandbox.id;
-      await pi.createSession(sessionId);
-      this.agents.set(sandbox.id, { id: sandbox.id, sessionId, sandbox, pi });
-      return { id: sandbox.id };
+      await pi.createSession(id);
+      this.agents.set(id, { id, sessionId: id, sandbox: exec, pi });
+      this.agentPorts.set(id, port);
+      return { id };
     } catch (error) {
-      await sandbox.kill().catch(() => undefined);
+      if (exec) {
+        await exec.kill().catch(() => undefined);
+      }
+      this.usedPorts.delete(port);
       throw error;
     }
   }
@@ -94,107 +111,63 @@ export class AgentManager {
     return this.agents.get(id);
   }
 
-  private async resolve(id: string): Promise<AgentRecord> {
-    const cached = this.agents.get(id);
-    if (cached) return cached;
-    const inFlight = this.pending.get(id);
-    if (inFlight) return inFlight;
-    const promise = this.connect(id).finally(() => {
-      this.pending.delete(id);
-    });
-    this.pending.set(id, promise);
-    return promise;
-  }
-
-  private async connect(id: string): Promise<AgentRecord> {
-    let sandbox: SandboxHandle;
-    try {
-      sandbox = await this.sandboxConnector(id, {
-        ...this.connectionOptions(),
-        timeoutMs: this.config.sandboxTimeoutMs,
-      });
-    } catch (error) {
-      if (isSandboxNotFoundError(error)) {
-        throw new AgentNotFoundError(id);
-      }
-      throw error;
+  private require(id: string): AgentRecord {
+    const agent = this.agents.get(id);
+    if (!agent) {
+      throw new AgentNotFoundError(id);
     }
-    const pi = new PiServer(sandbox, this.config, {
-      fetchImpl: this.deps.fetchImpl,
-      sleep: this.deps.sleep,
-      now: this.deps.now,
-    });
-    const record: AgentRecord = { id, sessionId: id, sandbox, pi };
-    this.agents.set(id, record);
-    return record;
+    return agent;
   }
 
   async chat(id: string, message: string): Promise<Response> {
-    const agent = await this.resolve(id);
+    const agent = this.require(id);
     try {
       return await agent.pi.chat(agent.sessionId, message);
     } catch (error) {
-      if (this.agents.get(id) === agent) {
-        this.agents.delete(id);
-      }
-      const fresh = await this.resolve(id);
-      return fresh.pi.chat(fresh.sessionId, message);
+      // 上游 pi-remote 不可用意味着该本地会话进程已不可信：停掉它并释放端口，
+      // 避免遗留孤儿 pi-remote 进程；之后该 id 统一 404，由调用方新开 piSession。
+      await agent.sandbox.kill().catch(() => undefined);
+      this.agents.delete(id);
+      this.releasePort(id);
+      throw error instanceof AgentNotFoundError ? error : new AgentNotFoundError(id);
     }
   }
 
   async delete(id: string): Promise<void> {
-    const agent = await this.resolve(id);
+    const agent = this.require(id);
     try {
       await agent.sandbox.kill();
     } finally {
       this.agents.delete(id);
+      this.releasePort(id);
+    }
+  }
+
+  private releasePort(id: string): void {
+    const port = this.agentPorts.get(id);
+    if (port !== undefined) {
+      this.usedPorts.delete(port);
+      this.agentPorts.delete(id);
     }
   }
 
   async writeFile(id: string, filePath: string, content: string): Promise<void> {
-    const agent = await this.require(id);
-    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
-    const mkdir = await agent.sandbox.run(`mkdir -p ${shellQuote(posix.dirname(abs))}`);
-    if (mkdir.exitCode !== 0) {
-      throw new Error(`Failed to prepare workspace directory: ${mkdir.stderr || mkdir.stdout}`);
-    }
-    await agent.sandbox.writeFile(abs, content);
+    const agent = this.require(id);
+    await agent.sandbox.writeFile(filePath, content);
   }
 
   async readFile(id: string, filePath: string): Promise<string> {
-    const agent = await this.require(id);
-    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
-    return agent.sandbox.readFile(abs);
+    const agent = this.require(id);
+    return agent.sandbox.readFile(filePath);
   }
 
   async listFiles(id: string, prefix = ""): Promise<string[]> {
-    const agent = await this.require(id);
-    const strippedPrefix = prefix.replace(/\/+$/, "");
-    const cleanPrefix = strippedPrefix === "" ? "" : normalizeWorkspacePath(strippedPrefix);
-    const target = cleanPrefix === "" ? "." : cleanPrefix;
-    const result = await agent.sandbox.run(
-      `if [ -d ${shellQuote(WORKSPACE_ROOT)} ]; then cd ${shellQuote(WORKSPACE_ROOT)} && if [ -e ${shellQuote(target)} ]; then find ${shellQuote(target)} -type f -print; fi; fi`,
-    );
-    if (result.exitCode !== 0) {
-      throw new Error(`Failed to list workspace files: ${result.stderr || result.stdout}`);
-    }
-    return result.stdout
-      .split("\n")
-      .map((line) => line.trim().replace(/^\.\//, ""))
-      .filter((line) => line !== "" && !line.split("/").some((part) => part === "" || part === "." || part === ".."))
-      .sort();
+    const agent = this.require(id);
+    return agent.sandbox.listFiles(prefix);
   }
 
   async deleteFile(id: string, filePath: string): Promise<void> {
-    const agent = await this.require(id);
-    const abs = posix.join(WORKSPACE_ROOT, normalizeWorkspacePath(filePath));
-    const result = await agent.sandbox.run(`rm -f ${shellQuote(abs)}`);
-    if (result.exitCode !== 0) {
-      throw new Error(`Failed to delete workspace file: ${result.stderr || result.stdout}`);
-    }
-  }
-
-  private async require(id: string): Promise<AgentRecord> {
-    return this.resolve(id);
+    const agent = this.require(id);
+    await agent.sandbox.deleteFile(filePath);
   }
 }
