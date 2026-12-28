@@ -1,8 +1,10 @@
-# TODO — v0.1.2 线的预发布晋级（存算分离并入当前版本）
+# TODO — v0.1.2 线的预发布晋级（存算分离，alpha.3/4 已合并本地完成）
 
-这条线的正式版目标是把 qtcloud-pi 从「FC 薄适配 + E2B 远程沙箱」改成 **FC 直跑 Pi 的存算分离服务**：Pi 会话事实/记忆/工作区落独占 NAS，会话台账与租约落共享 RDS 独立库，归档落 OSS；FC 缩容或换实例后同一 `piSessionId` 可冷恢复，调用方接口形状不变。负责人已拍板：**不新开 0.2.0，全部并入当前 `v0.1.2` 线**。各端位正式版范围见 [ROADMAP.md](ROADMAP.md)、[src/provider/ROADMAP.md](src/provider/ROADMAP.md)、[src/cli/ROADMAP.md](src/cli/ROADMAP.md)。
+> **进展（2026-12-28）**：原 alpha.2 存储底座/镜像/本地执行 + 合并进来的 alpha.3/4（RDS 台账、`--session-id` 持久会话、冷恢复 + singleflight、`GET /sessions*`、GC/对账 CLI）已全部编码并本地提交，全量 44 测试通过（含真实 PG16），`terraform validate` 与镜像构建/pi-remote health 冒烟通过。**尚未 push、未发 tag、未执行生产 apply**；剩余是真实环境项（首次 apply + `DB_PASSWORD` secret、真实模型 SSE 端到端、qtcloud-work 联调、性能基线、部署前安全复核），见 `src/provider/TODO.md` 末尾「发版前仍需在真实环境完成」。
 
-版本序列按四段走，且**不重打已发 tag**：`0.1.2-alpha.1`（E2B 基线，已发）→ `0.1.2-alpha.2`（存储底座/本地化）→ `0.1.2-alpha.3`（台账/持久会话）→ `0.1.2-alpha.4`（冷恢复/租约）→ `0.1.2-beta.1` → `0.1.2-rc.1` → `0.1.2` 正式版。每段判据达到才升下一段；同段内无破坏性变更一律递增预发布号，不跳号、不升 minor。
+这条线的正式版目标是把 qtcloud-pi 从「FC 薄适配 + E2B 远程沙箱」改成 **FC 直跑 Pi 的存算分离服务**：Pi 会话事实/记忆/工作区落独占 NAS，会话台账与租约落共享 RDS 独立库，归档落 OSS；FC 缩容或换实例后同一 `piSessionId` 可冷恢复，调用方接口形状不变。各端位正式版范围见 [ROADMAP.md](ROADMAP.md)、[src/provider/ROADMAP.md](src/provider/ROADMAP.md)、[src/cli/ROADMAP.md](src/cli/ROADMAP.md)。
+
+版本序列按四段走，且**不重打已发 tag**：`0.1.2-alpha.1`（E2B 基线，已发）之后，负责人决定把存储底座、台账、持久会话、冷恢复、状态接口、GC **合并在同一个待发布版本**（本地已全部完成，对应下一 tag 由负责人定：`provider/v0.1.2-alpha.2` 或直接 `beta.1/rc.1`），再到 `0.1.2` 正式版。每段判据达到才升段；不跳号、不自行发 tag。
 
 **起点（磁盘事实）**：`provider/v0.1.2-alpha.1` 已发 tag（E2B 阶段，`package.json` 同号），它是本线的历史基线，不回退、不覆盖；存储重构从 `alpha.2` 开始。CLI `Cargo.toml` 为 `0.1.0` 但**无 `cli/v*` tag、未发布**，本线 CLI 只做发版前收口，云侧衔接排 CLI 自己的 `v0.2.0`（独立节奏）。
 

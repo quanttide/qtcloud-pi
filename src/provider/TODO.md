@@ -34,37 +34,31 @@
 
 **alpha.2 迭代说明**：Terraform 生产 apply 不在自动范围；本地无 OSS state 凭证，真实 `terraform plan` 与首版 tag 部署需负责人在配好 `DB_PASSWORD` secret 与阿里云凭证的环境确认。
 
-## alpha.3 — piSession 台账、执行层本地化与持久会话
+## alpha.3/alpha.4（已合并进 v0.1.2 本地完成）— 台账、持久会话、冷恢复、状态接口、GC
 
-- [ ] 新增本地执行适配器替换 `sandbox.ts` 的 E2B 实现：定义 `ExecutionHandle`（`run/runBackground/writeFile/readFile/listFiles`）的 `LocalExecution`（`node:child_process` + `node:fs/promises`），保留 `normalizeWorkspacePath` 路径校验；`WORKSPACE_ROOT` 改为由会话派生 `<PI_DATA_ROOT>/sessions/<id>/workspace`。
-  - 验收：单元测试用 tmp 目录覆盖 write/read/list/delete 与 `..`/绝对路径拒绝；现有 `tests/provider.test.ts` 中假沙箱用例改为注入 `LocalExecution` 或保留接口 mock，全绿。
-- [ ] 新增 `session-store.ts`（RDS）：`createSession/getSession/updateLease/markStatus/addEvent`，用 `pg` 或 postgres 驱动（依赖加入 `package.json`）；连接串从环境变量读，不硬编码。
-  - 验收：对本地/测试 Postgres 跑通 CRUD 与租约更新；连接失败时 `POST /agents` 返回 5xx 且不写内存假成功。
-- [ ] 改 `agent-manager.ts`：`create()` 签发 `piSessionId`（不透明，建议 `pis-<ulid>` 或与 `sbx` 无关前缀），RDS 建记录 + 建 NAS 目录 `sessions/<id>/{agent,workspace}`；`agents` Map 降为热缓存；`resolve(id)` 先查缓存→RDS 台账→（alpha.4）冷恢复。
-  - 验收：`POST /agents` 回 `201 {"id":"pis-..."}`；RDS 有 active 行；本地/NAS 根下出现两个目录；重复创建 id 唯一。
-- [ ] 持久 Pi 启动：`PiServer.start` 的 cwd=`.../<id>/workspace`，环境注入 `PI_CODING_AGENT_DIR=.../<id>/agent`；pi-remote 配置 `piArgs` 去掉 `--no-session`，保留 `--mode rpc --model <model>`。
-  - 验收：发两轮消息后 `.../<id>/agent/sessions/` 下出现 `.jsonl`，`.../<id>/workspace` 有 Agent 写入文件；重启 provider 进程后 JSONL 仍在（本步不要求自动续进程，alpha.4 做恢复）。
-- [ ] 文件接口根切到会话 workspace：`app.ts` 的 `PUT/GET/DELETE /agents/:id/files` 与 `/files/list` 经 `LocalExecution` 操作 NAS 目录；错误码与字段不变。
-  - 验收：现有文件接口测试改为对 tmp `PI_DATA_ROOT` 通过；路径逃逸回 `400`，会话不存在回 `404`。
+> 负责人决定把原 alpha.3/4 并入当前线在本地一次做完。以下均已编码、测试并本地提交（未发版/未 apply），全量 **44/44** 测试通过（含真实 PostgreSQL 16 集成），`terraform fmt/validate` 通过，最新镜像（含 `pg` 依赖）`docker build` 成功并在容器内验证 `pi-remote /v1/health`。
 
-## alpha.4 — 冷恢复、租约与状态接口
+- [x] 本地执行适配器 `src/provider/local-exec.ts`（`LocalExecution`：`node:child_process`+`fs`，路径逃逸防护、进程组超时清理、递归 list）+ 10 单测（提交 `9096c5e`）。
+- [x] `session-store.ts`（`pg`）：migrate 幂等 DDL、create/get/touch/原子 setLease/clearLease/markStatus/addEvent/listActive/listExpiredActive/listDeleted/listAll；连接来自 `QTCLOUD_PI_DB_*`/`QTCLOUD_PI_DATABASE_URL`，全参数化（提交 `5c23de6`、`cc55f31`）。
+- [x] `agent-manager.ts` 接台账：`create` 签发 `pis-<uuid>`、RDS 建记录（失败回滚进程/端口）、建 `dataRoot/sessions/<id>/{agent,workspace}`；Map 降为热缓存（提交 `0efa4b6`）。
+- [x] 持久 Pi 会话：去 `--no-session`，`piArgs=["--mode","rpc","--session-id",<id>,"--model",...]`，注入 `PI_CODING_AGENT_DIR=<id>/agent` 与 `PI_CODING_AGENT_SESSION_DIR=<id>/agent/sessions`，JSONL 以稳定 id 落 NAS（提交 `1a0d8d6`）。
+- [x] 文件接口经 `LocalExecution` 操作会话 workspace；路径逃逸 400、未知会话 404（提交 `7bad255`，真实 LocalExecution 文件用例）。
+- [x] 冷恢复：缓存未命中按「RDS `active` + NAS `workspace`/`agent` 目录存在」重建 `PiServer`（同 id/端口窗口分配），记 `resumed`+`touch`；deleted/缺目录/无台账回 `AgentNotFoundError`→404 且不起进程；`chat` 失败只清热进程不删台账以保留恢复（提交 `0efa4b6`，6 个 fake-store 用例）。
+- [x] 冷恢复进程内 singleflight：`recovering` Map 合并同 id 并发恢复，并发 `Promise.all` 下 executionFactory 对同 id 仅调用 1 次（提交 `fa15064`）。跨实例 DB 租约抢占/排队未启用：`lease_owner/lease_expires_at` 字段与 `setLease/clearLease` 已就绪，当前 FC 单实例并发 2、同会话亲和足够，多实例强互斥留待真实多实例需求。
+- [x] 状态接口：`GET /sessions`（仅 active/不传 status；`expired|deleted` 过滤暂回 400）、`GET /sessions/:id`，返回脱敏 `SessionSummary`（无密钥/连接串），未知 404；无 store 时 `/sessions` 回空数组（提交 `fa15064`，6 用例）。
+- [x] GC/对账 `src/provider/gc.ts`（提交 `cc55f31`，6 用例 + CLI 真实 PG dry-run）：过期 active 置 expired；删 deleted/expired 的 NAS 目录但**保留 RDS 审计行**；报告 NAS 孤儿目录与 active 缺失目录（只报告不误删）；`nasDir` 强制位于 `dataRoot/sessions` 且目录名=id 防穿越；默认 dry-run，`--apply` 才写，提供 `--help/--data-root/--db-url`，编译产物 `node dist/gc.js` 可运行。
+- [x] 生产启动：`index.ts` 建 `createSessionStore(config)` 并执行幂等 `migrate()`，迁移失败仅记录日志、不阻止 `/health`；编译产物连真实测试 PG 启动冒烟：`/health` 200、`GET /sessions` 返回台账、`GET /sessions/nope` 404。
 
-- [ ] 冷恢复：`resolve(id)` 在缓存未命中且 RDS 为 active 时，校验 NAS 目录存在，重新 `new PiServer` + `start` + `waitForHealth` + `createSession(id)`（pi-remote 会话 id 用 piSessionId），从 JSONL 恢复；NAS 目录缺失或 RDS=deleted/expired 抛 `AgentNotFoundError` → `404`。
-  - 验收：测试模拟缓存清空 + 新 manager 实例，同一 id 能恢复并继续对话（pi-remote 从 `PI_CODING_AGENT_DIR` 读到历史）。
-- [ ] 租约单写者：`lease_owner/lease_expires_at`，处理消息前抢/续租；租约被占且未过期时，同会话请求排队或返回 `409 session_busy`（选型在结论报，建议先串行排队）；实例崩溃后租约到期可被接管。
-  - 验收：并发两条消息不产生两个 Pi 子进程写同一目录；伪造过期租约后新实例可接管。
-- [ ] 新增 `GET /sessions`（按 caller/status 过滤，可选）与 `GET /sessions/{id}`（状态、最后活跃、过期、租约持有者）；纯增量，不影响既有端点。
-  - 验收：返回 RDS 台账字段，不回传敏感环境变量；未知 id 回 `404`。
-- [ ] 冷恢复集成测试进 `tests/`：用 tmp `PI_DATA_ROOT` + 测试 Postgres（或 store 接口的内存/fake 实现）覆盖「创建→对话→丢弃 manager→新 manager→同 id 恢复→文件仍在」。
+## 发版前仍需在真实环境完成（本地无法闭环）
 
-## beta — GC、对账、安全与联调
-
-- [ ] `gc.ts`：`DELETE /agents/{id}` 停进程 + RDS 置 deleted + 删 NAS 会话目录 + 写 `session_events(gc)`；过期扫描把 `expires_at` 到期会话置 expired 并回收；清理幂等、目录不存在视为成功。
-- [ ] 对账脚本/函数：列 RDS active 但 NAS 无目录（补建或告警）、NAS 有目录但 RDS 无记录（列孤儿，确认后清）；输出可观测日志。
-- [ ] 安全复核：grep 确认密钥不写入 `PI_DATA_ROOT`；`/login` 不被调用；NAS 路径全部经 `normalizeWorkspacePath`；FC 触发器仍 `disableURLInternet`。
+- [ ] **首次生产 `terraform apply`**：本地 shell 无 OSS state 凭证，未跑真实 plan/apply；需在配好阿里云凭证的环境（CI 或负责人）确认 plan 仅新增 NAS/RDS/OSS 与 FC in-place 更新，并在 GitHub 配 secret `DB_PASSWORD`（8-32 位含大小写+数字，gitea 已用同名 org secret，可复用/确认）。
+- [ ] **真实模型端到端**：本地 shell 无 `DEEPSEEK_API_KEY`，未做真实 LLM SSE；已用 fake fetch 契约测试 + 镜像内 `pi-remote /v1/health` 冒烟覆盖机制。发 rc 后在 FC 环境验证「创建→两轮真实对话（JSONL 落 NAS）→强制换实例冷恢复续聊→删除→`gc --apply` 清目录」。
 - [ ] 与 qtcloud-work 联调（跨仓）：`QTCLOUD_PI_BASE_URL` 指向新函数；验证 SSE/文件/删除/404 新开会话；work 侧回收 agentId 重建逻辑另开任务。
-- [ ] 性能基线：记录冷启动到 `/health`、首轮 SSE 首 token、单会话内存峰值、单实例活跃会话数；据此调 FC cpu/memory/concurrency。
+- [ ] 性能基线：记录冷启动到 `/health`、首轮 SSE 首 token、单会话内存峰值、单实例活跃会话数；据此调 FC cpu/memory/concurrency（当前起步 2vCPU/4GB/并发2/超时1800s）。
+- [ ] 安全复核（部署前）：在 FC 环境 grep/验证密钥不写入 `/mnt/qtcloud-pi` 的 JSONL/记忆；确认云端 Pi 不触发 `/login`；NAS 路径全部经 `normalizeWorkspacePath`/`resolveInside`；FC 触发器仍 `disableURLInternet=true`。
 
-## 完成判据（升 rc）
+## 完成判据（升 rc / 发版）
 
-- `npm run typecheck && npm test && npm run build` 全绿；`terraform fmt/validate` 通过；rc 环境完成一次「创建→两轮带文件对话→强制换实例冷恢复→删除→GC 清目录」的真实链路；无阻塞缺陷（口径见仓根 [../../TODO.md](../../TODO.md)）。
+- [x] 本地 `npm run typecheck && npm test(44) && npm run build` 全绿；`terraform fmt/validate` 通过；镜像构建与 pi-remote health 冒烟通过。
+- [ ] 真实环境完成一次「创建→两轮带文件对话→强制换实例冷恢复→删除→GC 清目录」链路；无阻塞缺陷（口径见仓根 [../../TODO.md](../../TODO.md)）。
+- [ ] 负责人决定版本动作：push `main` 备份（push main 只触发 CI 质量门，部署仅 `provider/**` tag）、打 `provider/v0.1.2-alpha.2` 或直接 `beta.1/rc.1`、以及首次生产 apply 时机。

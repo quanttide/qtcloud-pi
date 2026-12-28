@@ -11,9 +11,10 @@
 ### Changed
 
 - provider 运行时从 E2B 远程沙箱切到 FC 容器内 `LocalExecution` + 全局 `pi-remote` 子进程（`127.0.0.1`、每会话独立工作目录与端口窗口分配）；E2B 退出生产路径（`sandbox.ts` 保留作 alpha.1 回退参考，e2b 依赖暂留），`E2B_API_KEY` 改为可选，新增 `PI_DATA_ROOT`（默认临时目录，Terraform 注入 `/mnt/qtcloud-pi`）。
-- `chat()` 上游失败时 kill 本地执行器并释放端口后转 404，避免孤儿 pi-remote 进程。
+- **合并原 alpha.3/4（本地完成，未发版）**：新增 `pg` 台账存储 `session-store.ts`（`pi_sessions`/`session_events` 幂等迁移、原子租约、多类列表）；`AgentManager` 创建落 RDS（失败回滚进程）、缓存未命中按「RDS active + NAS 目录在」冷恢复同一 `piSessionId`（含 singleflight 并发去重）；Pi 去 `--no-session` 改 `--session-id <id>` 并把 JSONL 固定到会话目录；新增 `GET /sessions`、`GET /sessions/:id` 脱敏只读接口；新增 `gc.ts` 可 dry-run 的过期/删除目录回收与 RDS↔NAS 孤儿对账 CLI（默认不写、路径穿越保护、保留 RDS 审计行）。全量 **44** 测试通过（含真实 PostgreSQL 16 集成与临时文件系统 GC 用例），编译产物连测试 PG 启动冒烟 `/health` 与 `/sessions` 通过。
+- `chat()` 上游失败时 kill 本地执行器并释放端口后转 404，避免孤儿 pi-remote 进程；进程级失败不删台账以保留冷恢复。
 - `.github/workflows/deploy.yml` 补 `TF_VAR_db_password`（secret `DB_PASSWORD`）、RDS 唤醒、terraform 1.15.8，plan/apply 去掉旧 `-target` 限制改为全量（否则新增 NAS/RDS/OSS 不会被创建）。
-- 测试重写为本地模型并保留 HTTP/SSE/文件/404 契约：全量 19 测试通过；镜像内真实 `pi-remote` `/v1/health` 冒烟通过。
+- 测试重写为本地模型并保留 HTTP/SSE/文件/404 契约；镜像内真实 `pi-remote` `/v1/health` 冒烟通过（合并台账/冷恢复/GC 后全量为 44 测试，见上一条）。
 - 文档与规划：重写 `docs/dev-guide/provider.md` 为 0.1.2 目标架构（FC 直跑 Pi + NAS/RDS/OSS 存算分离，旧 E2B 验证结论降为附录）；新增仓根 `ROADMAP.md`、`TODO.md`、`src/provider/ROADMAP.md` 与 `src/provider/TODO.md`、`src/cli/ROADMAP.md` 与 `src/cli/TODO.md`，README 增加版本规划导航。仅文档，无代码与版本号变更。
 - 新增 `src/cli`：Rust CLI `qtcloud-pi`（`memory inventory` / `memory lint` / `session export` / `session check` / `policy apply` / `policy check`），移植 pi 记忆池的盘点与体检、会话导出与脱敏、记忆写入判据补丁
 
