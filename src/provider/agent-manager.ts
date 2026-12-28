@@ -25,6 +25,19 @@ export interface AgentRecord {
   pi: PiServer;
 }
 
+export interface SessionSummary {
+  id: string;
+  status: string;
+  hot: boolean;
+  model: string | null;
+  caller: string | null;
+  fcInstanceId: string | null;
+  leaseOwner: string | null;
+  createdAt: string | null;
+  lastActiveAt: string | null;
+  expiresAt: string | null;
+}
+
 export class AgentNotFoundError extends Error {
   constructor(id: string) {
     super(`Agent not found: ${id}`);
@@ -46,6 +59,7 @@ const PORT_WINDOW = 200;
 
 export class AgentManager {
   private readonly agents = new Map<string, AgentRecord>();
+  private readonly recovering = new Map<string, Promise<AgentRecord>>();
   private readonly agentPorts = new Map<string, number>();
   private readonly usedPorts = new Set<number>();
   private readonly executionFactory: ExecutionFactory;
@@ -153,9 +167,58 @@ export class AgentManager {
     return this.agents.get(id);
   }
 
+  private toSummary(rec: SessionRecord): SessionSummary {
+    return {
+      id: rec.id,
+      status: rec.status,
+      hot: this.agents.has(rec.id),
+      model: rec.model,
+      caller: rec.caller,
+      fcInstanceId: rec.fcInstanceId,
+      leaseOwner: rec.leaseOwner,
+      createdAt: rec.createdAt ? rec.createdAt.toISOString() : null,
+      lastActiveAt: rec.lastActiveAt ? rec.lastActiveAt.toISOString() : null,
+      expiresAt: rec.expiresAt ? rec.expiresAt.toISOString() : null,
+    };
+  }
+
+  async listSessions(): Promise<SessionSummary[]> {
+    if (!this.store) return [];
+    const records = await this.store.listActive();
+    return records.map((rec) => this.toSummary(rec));
+  }
+
+  async getSessionSummary(id: string): Promise<SessionSummary | null> {
+    if (this.store) {
+      const rec = await this.store.get(id);
+      return rec ? this.toSummary(rec) : null;
+    }
+    if (!this.agents.has(id)) return null;
+    return {
+      id,
+      status: "active",
+      hot: true,
+      model: null,
+      caller: null,
+      fcInstanceId: null,
+      leaseOwner: null,
+      createdAt: null,
+      lastActiveAt: null,
+      expiresAt: null,
+    };
+  }
+
   private async requireAgent(id: string): Promise<AgentRecord> {
     const cached = this.agents.get(id);
     if (cached) return cached;
+    const existing = this.recovering.get(id);
+    if (existing) return existing;
+    const pending = this.recover(id).finally(() => this.recovering.delete(id));
+    this.recovering.set(id, pending);
+    return pending;
+  }
+
+  private async recover(id: string): Promise<AgentRecord> {
     if (!this.store) {
       throw new AgentNotFoundError(id);
     }

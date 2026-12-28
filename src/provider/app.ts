@@ -11,6 +11,32 @@ export function createApp(manager: AgentManager): Hono {
 
   app.get("/health", (c) => c.json({ status: "ok" }));
 
+  app.get("/sessions", async (c) => {
+    const status = c.req.query("status");
+    if (status === "expired" || status === "deleted") {
+      return c.json({ error: "unsupported status filter" }, 400);
+    }
+    try {
+      const sessions = await manager.listSessions();
+      return c.json({ sessions });
+    } catch (error) {
+      return c.json({ error: errorMessage(error) }, 500);
+    }
+  });
+
+  app.get("/sessions/:id", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const summary = await manager.getSessionSummary(id);
+      if (!summary) {
+        return c.json({ error: `Session not found: ${id}` }, 404);
+      }
+      return c.json(summary);
+    } catch (error) {
+      return c.json({ error: errorMessage(error) }, 500);
+    }
+  });
+
   app.post("/agents", async (c) => {
     try {
       const agent = await manager.create();
