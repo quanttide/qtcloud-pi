@@ -7,17 +7,22 @@ const LOG_FILENAME = "pi-remote.log";
 
 export interface PiServerDeps {
   agentDir: string;
+  sessionId: string;
   port?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
 
+// 一个 Agent 对应一个 pi-remote + 一个 Pi 进程：Pi 会话键固定为 sessionId，
+// JSONL 落在 $PI_CODING_AGENT_SESSION_DIR（<agentDir>/sessions），
+// 冷恢复靠同 sessionId + 同会话目录重建进程。
 export class PiServer {
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly agentDir: string;
+  private readonly sessionId: string;
   private readonly port: number;
 
   constructor(
@@ -26,6 +31,7 @@ export class PiServer {
     deps: PiServerDeps,
   ) {
     this.agentDir = deps.agentDir;
+    this.sessionId = deps.sessionId;
     this.port = deps.port ?? config.piPort;
     this.fetchImpl = deps.fetchImpl ?? fetch;
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -38,6 +44,10 @@ export class PiServer {
 
   private get logPath(): string {
     return join(this.agentDir, LOG_FILENAME);
+  }
+
+  private get sessionDir(): string {
+    return join(this.agentDir, "sessions");
   }
 
   get baseUrl(): string {
@@ -55,10 +65,11 @@ export class PiServer {
       );
     }
     const serverConfig = JSON.stringify({
-      piArgs: ["--mode", "rpc", "--no-session", "--model", this.config.piModel],
+      piArgs: ["--mode", "rpc", "--session-id", this.sessionId, "--model", this.config.piModel],
     });
     const result = await this.sandbox.run(
-      `mkdir -p ${shellQuote(dirname(this.configPath))} && printf '%s' ${shellQuote(serverConfig)} > ${shellQuote(this.configPath)}`,
+      `mkdir -p ${shellQuote(dirname(this.configPath))} ${shellQuote(this.sessionDir)} && ` +
+        `printf '%s' ${shellQuote(serverConfig)} > ${shellQuote(this.configPath)}`,
       { timeoutMs: 10_000 },
     );
     if (result.exitCode !== 0) {
@@ -69,6 +80,7 @@ export class PiServer {
   async start(): Promise<void> {
     const envs: Record<string, string> = {
       PI_CODING_AGENT_DIR: this.agentDir,
+      PI_CODING_AGENT_SESSION_DIR: this.sessionDir,
     };
     const home = process.env.HOME;
     if (home) {

@@ -82,6 +82,7 @@ export class AgentManager {
       exec = this.executionFactory({ id, workspaceRoot });
       const pi = new PiServer(exec, this.config, {
         agentDir,
+        sessionId: id,
         port,
         fetchImpl: this.deps.fetchImpl,
         sleep: this.deps.sleep,

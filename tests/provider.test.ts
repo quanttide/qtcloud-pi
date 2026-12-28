@@ -173,6 +173,7 @@ test("create bootstraps local agent dirs, starts global pi-remote on 127.0.0.1 a
   assert.ok(background.command.includes(path.join(agentDir, "pi-server.json")));
   assert.ok(background.command.includes(path.join(agentDir, "pi-remote.log")));
   assert.equal(background.envs?.PI_CODING_AGENT_DIR, agentDir);
+  assert.equal(background.envs?.PI_CODING_AGENT_SESSION_DIR, path.join(agentDir, "sessions"));
   assert.equal(background.envs?.DEEPSEEK_API_KEY, "test-deepseek");
   assert.equal(background.envs?.GITEA_BASE_URL, "https://gitea.example.com");
   assert.equal(background.envs?.GITEA_TOKEN, "test-gitea-token");
@@ -185,7 +186,14 @@ test("create bootstraps local agent dirs, starts global pi-remote on 127.0.0.1 a
     entry.command.includes(path.join(agentDir, "pi-server.json")),
   );
   assert.ok(configCommand);
-  assert.match(configCommand.command, /--mode.*rpc.*--no-session.*--model.*deepseek\/deepseek-flash/);
+  assert.equal(
+    configCommand.command.includes("--no-session"),
+    false,
+  );
+  assert.match(
+    configCommand.command,
+    /--mode.*rpc.*--session-id.*agent-1.*--model.*deepseek\/deepseek-flash/,
+  );
   assert.equal(
     exec.commands.some((entry) => entry.command.includes("qtcloud-pi-setup")),
     false,
