@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 文档与规划：重写 `docs/dev-guide/provider.md` 为 0.1.2 目标架构（FC 直跑 Pi + NAS/RDS/OSS 存算分离，旧 E2B 验证结论降为附录）；新增仓根 `ROADMAP.md`（正式版主线）、`TODO.md`（预发布四段晋级）、`src/provider/ROADMAP.md` 与 `src/provider/TODO.md`、`src/cli/ROADMAP.md` 与 `src/cli/TODO.md`，README 增加版本规划导航。仅文档，无代码与版本号变更。
 - 新增 `src/cli`：Rust CLI `qtcloud-pi`（`memory inventory` / `memory lint` / `session export` / `session check` / `policy apply` / `policy check`），移植 pi 记忆池的盘点与体检、会话导出与脱敏、记忆写入判据补丁
 
 ## [0.1.2-alpha.1] - 2026-12-19
